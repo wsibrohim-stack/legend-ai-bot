@@ -14,7 +14,20 @@ tarjimon, ob-havo, o'yin va boshqalar.
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
 | `DIGEST_CHAT_IDS` | Ertalabki xabar doimiy yuboriladigan chat ID'lar (vergul bilan) |
 | `OWNER_NAME` | Ertalabki xabarda ishlatiladigan ism (ixtiyoriy) |
+| `RENDER_API_KEY` | Render API kaliti — yangi obunachilarni `DIGEST_CHAT_IDS` ga avtomatik yozish uchun |
+| `RENDER_SERVICE_ID` | Render xizmat ID'si (avtomatik sinxronlash uchun) |
+| `GH_STATE_TOKEN` | GitHub tokeni — holatni xususiy repo'ga saqlash uchun |
+| `GH_STATE_REPO` | Holat saqlanadigan xususiy repo (masalan `user/legend-ai-bot-data`) |
+| `GH_STATE_PATH` | Holat fayli nomi (standart: `bot-data.json`) |
 | `PORT` | Hosting beradigan port (health-check server uchun) |
+
+### Avtomatik saqlash
+
+- Foydalanuvchi parol bilan kirganda avtomatik obunachi bo'ladi va bot uning chat ID'sini
+  Render env'dagi `DIGEST_CHAT_IDS` ga o'zi yozib qo'yadi (qayta deploy/restartdan keyin ham saqlanadi).
+- Vazifalar, eslatmalar, obunachilar va yuborilgan xabarlar tarixi `GH_STATE_TOKEN` orqali
+  GitHub'dagi xususiy repo'ga saqlanadi va bot ishga tushganda o'sha yerdan tiklanadi.
+  Tokenlar berilmasa, ma'lumotlar faqat lokal `bot-data.json` faylida saqlanadi.
 
 ## Ertalabki xabar (digest)
 

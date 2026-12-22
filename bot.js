@@ -92,47 +92,151 @@ const subscribers = {};
 // Qaysi kuni qaysi slot yuborilgani: { [chatId]: { '05:00': 'YYYY-MM-DD', '07:00': 'YYYY-MM-DD' } }
 const digestLog = {};
 const DIGEST_SLOTS = ['05:00', '07:00'];
-// Render env orqali doimiy obunachilar (vergul bilan ajratilgan chat ID'lar)
-const DIGEST_CHAT_IDS = (process.env.DIGEST_CHAT_IDS || '')
-  .split(',')
-  .map((id) => id.trim())
-  .filter(Boolean);
+
+// Avtomatik sinxronlash uchun muhit o'zgaruvchilari:
+//   RENDER_API_KEY + RENDER_SERVICE_ID -> obunachilarni Render env'iga yozadi
+//   GH_STATE_TOKEN + GH_STATE_REPO (+ GH_STATE_PATH) -> holatni GitHub'dagi xususiy repo'ga saqlaydi
+const RENDER_API_KEY = (process.env.RENDER_API_KEY || '').trim();
+const RENDER_SERVICE_ID = (process.env.RENDER_SERVICE_ID || '').trim();
+const GH_STATE_TOKEN = (process.env.GH_STATE_TOKEN || '').trim();
+const GH_STATE_REPO = (process.env.GH_STATE_REPO || '').trim();
+const GH_STATE_PATH = (process.env.GH_STATE_PATH || 'bot-data.json').trim();
+const GH_STATE_BRANCH = (process.env.GH_STATE_BRANCH || '').trim();
 
 function getDigestRecipients() {
   const recipients = new Map();
   for (const [chatId, sub] of Object.entries(subscribers)) {
     if (sub && sub.enabled !== false) recipients.set(chatId, sub.name || 'Foydalanuvchi');
   }
-  for (const chatId of DIGEST_CHAT_IDS) {
-    if (!recipients.has(chatId)) {
-      recipients.set(chatId, subscribers[chatId]?.name || process.env.OWNER_NAME || 'Foydalanuvchi');
-    }
-  }
   return recipients;
 }
 
-function loadState() {
-  try {
-    if (!fs.existsSync(DATA_FILE)) return;
-    const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-    for (const [name, store] of [
-      ['todos', todos],
-      ['notes', notes],
-      ['reminders', reminders],
-      ['subscribers', subscribers],
-      ['digestLog', digestLog],
-    ]) {
-      const saved = raw && raw[name];
-      if (saved && typeof saved === 'object') {
-        for (const [chatId, value] of Object.entries(saved)) {
-          if (value && typeof value === 'object') store[chatId] = value;
-        }
+function collectState() {
+  return { todos, notes, reminders, subscribers, digestLog };
+}
+
+function applyState(raw) {
+  for (const [name, store] of [
+    ['todos', todos],
+    ['notes', notes],
+    ['reminders', reminders],
+    ['subscribers', subscribers],
+    ['digestLog', digestLog],
+  ]) {
+    const saved = raw && raw[name];
+    if (saved && typeof saved === 'object') {
+      for (const [chatId, value] of Object.entries(saved)) {
+        if (value && typeof value === 'object') store[chatId] = value;
       }
     }
-    console.log('💾 Saqlangan ma\'lumotlar yuklandi');
-  } catch (err) {
-    console.error('Ma\'lumotlarni yuklash xatosi:', err.message);
   }
+}
+
+// Render env'idagi DIGEST_CHAT_IDS / OWNER_NAME ni obunachilarga qo'shish
+function seedSubscribersFromEnv() {
+  const ids = (process.env.DIGEST_CHAT_IDS || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  for (const chatId of ids) {
+    if (!subscribers[chatId]) {
+      subscribers[chatId] = {
+        name: process.env.OWNER_NAME || 'Foydalanuvchi',
+        enabled: true,
+        addedAt: Date.now(),
+      };
+    }
+  }
+}
+
+let remoteStateSha = null;
+
+function encodeBase64Utf8(text) {
+  return Buffer.from(text, 'utf8').toString('base64');
+}
+
+function decodeBase64Utf8(b64) {
+  return Buffer.from(String(b64).replace(/\n/g, ''), 'base64').toString('utf8');
+}
+
+async function fetchRemoteState() {
+  if (!GH_STATE_TOKEN || !GH_STATE_REPO) return null;
+  try {
+    const url =
+      `https://api.github.com/repos/${GH_STATE_REPO}/contents/${encodeURIComponent(GH_STATE_PATH)}` +
+      (GH_STATE_BRANCH ? `?ref=${encodeURIComponent(GH_STATE_BRANCH)}` : '');
+    const res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${GH_STATE_TOKEN}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'legend-ai-bot',
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (res.status === 404) return {};
+    if (!res.ok) {
+      console.error('Masofaviy holatni o\'qish xatosi:', res.status);
+      return null;
+    }
+    const json = await res.json();
+    remoteStateSha = json.sha || null;
+    return JSON.parse(decodeBase64Utf8(json.content || ''));
+  } catch (err) {
+    console.error('Masofaviy holatni o\'qish xatosi:', err.message);
+    return null;
+  }
+}
+
+async function saveRemoteState() {
+  if (!GH_STATE_TOKEN || !GH_STATE_REPO) return;
+  try {
+    const body = {
+      message: `Bot holati yangilandi (${new Date().toISOString()})`,
+      content: encodeBase64Utf8(JSON.stringify(collectState(), null, 2)),
+    };
+    if (remoteStateSha) body.sha = remoteStateSha;
+    if (GH_STATE_BRANCH) body.branch = GH_STATE_BRANCH;
+    const res = await fetch(
+      `https://api.github.com/repos/${GH_STATE_REPO}/contents/${encodeURIComponent(GH_STATE_PATH)}`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${GH_STATE_TOKEN}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'User-Agent': 'legend-ai-bot',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20000),
+      },
+    );
+    if (!res.ok) {
+      console.error('Masofaviy holatni saqlash xatosi:', res.status, (await res.text()).slice(0, 200));
+      return;
+    }
+    const json = await res.json();
+    remoteStateSha = json?.content?.sha || remoteStateSha;
+  } catch (err) {
+    console.error('Masofaviy holatni saqlash xatosi:', err.message);
+  }
+}
+
+export async function loadState() {
+  let raw = null;
+  const remote = await fetchRemoteState();
+  if (remote) {
+    raw = remote;
+    console.log('☁️ Holat GitHub\'dagi xususiy repo\'dan yuklandi');
+  } else {
+    try {
+      if (fs.existsSync(DATA_FILE)) raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    } catch (err) {
+      console.error('Ma\'lumotlarni yuklash xatosi:', err.message);
+    }
+  }
+  if (raw) applyState(raw);
+  seedSubscribersFromEnv();
+  console.log('💾 Saqlangan ma\'lumotlar yuklandi');
 }
 
 let saveTimer = null;
@@ -140,15 +244,86 @@ function saveState() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
-      fs.writeFileSync(
-        DATA_FILE,
-        JSON.stringify({ todos, notes, reminders, subscribers, digestLog }, null, 2),
-        'utf8',
-      );
+      fs.writeFileSync(DATA_FILE, JSON.stringify(collectState(), null, 2), 'utf8');
     } catch (err) {
       console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
     }
-  }, 500);
+    saveRemoteState();
+  }, 800);
+}
+
+export async function saveStateNow() {
+  clearTimeout(saveTimer);
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(collectState(), null, 2), 'utf8');
+  } catch (err) {
+    console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
+  }
+  await saveRemoteState();
+}
+
+export const store = { todos, notes, reminders, subscribers, digestLog };
+
+// Obunachilar ro'yxatini Render env'iga avtomatik yozish (qayta ishga tushganda yo'qolmasligi uchun)
+let subscriberSyncTimer = null;
+function scheduleSubscriberEnvSync() {
+  if (!RENDER_API_KEY || !RENDER_SERVICE_ID) return;
+  clearTimeout(subscriberSyncTimer);
+  subscriberSyncTimer = setTimeout(() => {
+    syncSubscribersToRender().catch((err) =>
+      console.error('Render env sinxronlash xatosi:', err.message),
+    );
+  }, 1500);
+}
+
+async function syncSubscribersToRender() {
+  if (!RENDER_API_KEY || !RENDER_SERVICE_ID) return;
+  const headers = {
+    Authorization: `Bearer ${RENDER_API_KEY}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  const base = `https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars`;
+  const listRes = await fetch(`${base}?limit=100`, {
+    headers,
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!listRes.ok) {
+    console.error('Render env o\'qish xatosi:', listRes.status);
+    return;
+  }
+  const list = await listRes.json();
+  const vars = new Map();
+  for (const item of list || []) {
+    const ev = item.envVar || item;
+    if (ev?.key) vars.set(ev.key, ev.value ?? '');
+  }
+
+  const enabledIds = Object.entries(subscribers)
+    .filter(([, sub]) => sub && sub.enabled !== false)
+    .map(([id]) => id);
+  const nextIds = enabledIds.join(',');
+  const firstName = Object.values(subscribers).find((s) => s && s.name)?.name || '';
+  const prevIds = vars.get('DIGEST_CHAT_IDS') || '';
+  const prevName = vars.get('OWNER_NAME') || '';
+
+  // Faqat haqiqatan o'zgargan bo'lsa yozamiz (keraksiz qayta deploy bo'lmasligi uchun)
+  if (prevIds === nextIds && (!firstName || prevName === firstName)) return;
+
+  vars.set('DIGEST_CHAT_IDS', nextIds);
+  if (firstName) vars.set('OWNER_NAME', firstName);
+  const body = [...vars.entries()].map(([key, value]) => ({ key, value }));
+  const putRes = await fetch(base, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!putRes.ok) {
+    console.error('Render env yangilash xatosi:', putRes.status, (await putRes.text()).slice(0, 200));
+    return;
+  }
+  console.log(`🔁 Render env yangilandi: DIGEST_CHAT_IDS=${nextIds}`);
 }
 
 function getUser(chatId) {
@@ -843,6 +1018,7 @@ Bu botga kirish uchun parol kerak.
             addedAt: existing?.addedAt || Date.now(),
           };
           saveState();
+          scheduleSubscriberEnvSync();
           console.log(
             `👤 Obunachi qo'shildi: chat=${chatId}, name=${subscribers[chatId].name}`,
           );
@@ -1452,12 +1628,14 @@ ${reminderList}
     if (arg === 'off' || arg === "o'chir" || arg === 'ochir') {
       sub.enabled = false;
       saveState();
+      scheduleSubscriberEnvSync();
       await sendMessage(chatId, "🔕 Ertalabki xabar o'chirildi. Qayta yoqish: /digest on");
       return;
     }
     if (arg === 'on' || arg === 'yoq') {
       sub.enabled = true;
       saveState();
+      scheduleSubscriberEnvSync();
       await sendMessage(
         chatId,
         '🔔 Ertalabki xabar yoqildi. Har kuni soat 05:00 va 07:00 da (Toshkent vaqti) yuboriladi.',
@@ -1737,7 +1915,7 @@ async function main() {
     process.exit(1);
   }
 
-  loadState();
+  await loadState();
 
   bot = new TelegramBot(TOKEN, {
     polling: {
