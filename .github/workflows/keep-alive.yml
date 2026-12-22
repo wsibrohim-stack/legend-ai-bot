@@ -1,0 +1,14 @@
+name: Keep alive
+
+on:
+  schedule:
+    # Har 10 daqiqada Render'ga so'rov yuborib, bepul xizmatning uxlab qolishini oldini oladi
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping bot health endpoint
+        run: curl -fsS --max-time 60 --retry 2 https://legend-ai-bot.onrender.com/ || true
