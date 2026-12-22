@@ -843,6 +843,9 @@ Bu botga kirish uchun parol kerak.
             addedAt: existing?.addedAt || Date.now(),
           };
           saveState();
+          console.log(
+            `👤 Obunachi qo'shildi: chat=${chatId}, name=${subscribers[chatId].name}`,
+          );
 
           await sendMessage(
             chatId,
