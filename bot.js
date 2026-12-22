@@ -87,6 +87,29 @@ const notes = {};
 const reminders = {};
 const gameSessions = {};
 const aiHistory = {};
+// Ertalabki xabar (digest) obunachilari: { [chatId]: { name, enabled, addedAt } }
+const subscribers = {};
+// Qaysi kuni qaysi slot yuborilgani: { [chatId]: { '05:00': 'YYYY-MM-DD', '07:00': 'YYYY-MM-DD' } }
+const digestLog = {};
+const DIGEST_SLOTS = ['05:00', '07:00'];
+// Render env orqali doimiy obunachilar (vergul bilan ajratilgan chat ID'lar)
+const DIGEST_CHAT_IDS = (process.env.DIGEST_CHAT_IDS || '')
+  .split(',')
+  .map((id) => id.trim())
+  .filter(Boolean);
+
+function getDigestRecipients() {
+  const recipients = new Map();
+  for (const [chatId, sub] of Object.entries(subscribers)) {
+    if (sub && sub.enabled !== false) recipients.set(chatId, sub.name || 'Foydalanuvchi');
+  }
+  for (const chatId of DIGEST_CHAT_IDS) {
+    if (!recipients.has(chatId)) {
+      recipients.set(chatId, subscribers[chatId]?.name || process.env.OWNER_NAME || 'Foydalanuvchi');
+    }
+  }
+  return recipients;
+}
 
 function loadState() {
   try {
@@ -96,10 +119,13 @@ function loadState() {
       ['todos', todos],
       ['notes', notes],
       ['reminders', reminders],
+      ['subscribers', subscribers],
+      ['digestLog', digestLog],
     ]) {
-      if (raw && raw[name] && typeof raw[name] === 'object') {
-        for (const [chatId, list] of Object.entries(raw[name])) {
-          if (Array.isArray(list)) store[chatId] = list;
+      const saved = raw && raw[name];
+      if (saved && typeof saved === 'object') {
+        for (const [chatId, value] of Object.entries(saved)) {
+          if (value && typeof value === 'object') store[chatId] = value;
         }
       }
     }
@@ -114,7 +140,11 @@ function saveState() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
-      fs.writeFileSync(DATA_FILE, JSON.stringify({ todos, notes, reminders }, null, 2), 'utf8');
+      fs.writeFileSync(
+        DATA_FILE,
+        JSON.stringify({ todos, notes, reminders, subscribers, digestLog }, null, 2),
+        'utf8',
+      );
     } catch (err) {
       console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
     }
@@ -453,7 +483,7 @@ export function weatherDescUz(code, fallback = '') {
   return fallback || '🌤 Ochiq';
 }
 
-async function getWeather(city) {
+async function fetchWeatherData(city) {
   const key = String(city).toLowerCase().trim();
   const queryCity = CITY_ALIASES[key] || city;
   try {
@@ -463,22 +493,94 @@ async function getWeather(city) {
     );
     if (res.ok) {
       const data = await res.json();
-      const cur = data?.current_condition?.[0];
-      if (cur) {
-        return {
-          temp: Number(cur.temp_C),
-          feels: Number(cur.FeelsLikeC),
-          humidity: Number(cur.humidity),
-          wind: Number(cur.windspeedKmph),
-          condition: weatherDescUz(Number(cur.weatherCode), cur.weatherDesc?.[0]?.value || ''),
-          real: true,
-        };
-      }
+      if (data?.current_condition?.[0]) return data;
     }
   } catch (err) {
     console.error('Ob-havo xatosi:', err.message);
   }
   return null;
+}
+
+async function getWeather(city) {
+  const data = await fetchWeatherData(city);
+  const cur = data?.current_condition?.[0];
+  if (!cur) return null;
+  return {
+    temp: Number(cur.temp_C),
+    feels: Number(cur.FeelsLikeC),
+    humidity: Number(cur.humidity),
+    wind: Number(cur.windspeedKmph),
+    condition: weatherDescUz(Number(cur.weatherCode), cur.weatherDesc?.[0]?.value || ''),
+    real: true,
+  };
+}
+
+// wttr.in javobidan bugungi kun uchun batafsil ma'lumot ajratib olish
+export function summarizeWeatherDay(data) {
+  const cur = data?.current_condition?.[0];
+  const day = data?.weather?.[0];
+  if (!cur) return null;
+  const hourly = Array.isArray(day?.hourly) ? day.hourly : [];
+  const maxOf = (list, key) =>
+    list.reduce((max, h) => Math.max(max, Number(h?.[key]) || 0), 0);
+  const morning = hourly.filter((h) => {
+    const t = Number(h.time);
+    return t >= 300 && t <= 900;
+  });
+  const midday = hourly.find((h) => Number(h.time) === 1200) || hourly[0] || null;
+
+  return {
+    temp: Number(cur.temp_C),
+    feels: Number(cur.FeelsLikeC),
+    humidity: Number(cur.humidity),
+    wind: Number(cur.windspeedKmph),
+    condition: weatherDescUz(Number(cur.weatherCode), cur.weatherDesc?.[0]?.value || ''),
+    min: day ? Number(day.mintempC) : null,
+    max: day ? Number(day.maxtempC) : null,
+    rain: maxOf(hourly, 'chanceofrain'),
+    snow: maxOf(hourly, 'chanceofsnow'),
+    thunder: maxOf(hourly, 'chanceofthunder'),
+    morningRain: maxOf(morning, 'chanceofrain'),
+    morningSnow: maxOf(morning, 'chanceofsnow'),
+    middayCondition: midday
+      ? weatherDescUz(Number(midday.weatherCode), midday.weatherDesc?.[0]?.value || '')
+      : null,
+    approximate: false,
+  };
+}
+
+export function formatWeatherDetails(weather, city = 'Toshkent') {
+  if (!weather) {
+    const mock = MOCK_WEATHER.tashkent;
+    return [
+      `🌤 <b>${escapeHtml(city)} shahri ob-havosi</b>`,
+      `🌡 Hozir: ${mock.temp}°C`,
+      `${mock.condition}`,
+      `💧 Namlik: ${mock.humidity}%`,
+      `🌧 Yomg'ir ehtimoli: ma'lumot yo'q`,
+      `⚠️ Ob-havo xizmatiga ulanib bo'lmadi (ma'lumot taxminiy)`,
+    ].join('\n');
+  }
+
+  const lines = [`🌤 <b>${escapeHtml(city)} shahri ob-havosi</b>`];
+  lines.push(`🌡 Hozir: <b>${weather.temp}°C</b> (his qilinadi: ${weather.feels}°C)`);
+  if (Number.isFinite(weather.max) && Number.isFinite(weather.min)) {
+    lines.push(`📅 Bugun: kunduzi ${weather.max}°C, kechasi ${weather.min}°C`);
+  }
+  const condition =
+    weather.middayCondition && weather.middayCondition !== weather.condition
+      ? `${weather.condition} (kunduzi: ${weather.middayCondition})`
+      : weather.condition;
+  lines.push(`☁️ Holat: ${escapeHtml(condition)}`);
+  lines.push(`🌧 Yomg'ir ehtimoli: <b>${weather.rain}%</b> (ertalab: ${weather.morningRain}%)`);
+  if (weather.snow > 0 || weather.morningSnow > 0) {
+    lines.push(`❄️ Qor ehtimoli: <b>${weather.snow}%</b> (ertalab: ${weather.morningSnow}%)`);
+  }
+  if (weather.thunder > 0) lines.push(`⛈ Momaqaldiroq ehtimoli: ${weather.thunder}%`);
+  lines.push(`💧 Namlik: ${weather.humidity}%`);
+  lines.push(`💨 Shamol: ${weather.wind} km/soat`);
+  if (weather.approximate) lines.push(`⚠️ Ma'lumot taxminiy`);
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -553,6 +655,81 @@ function randomQuote() {
 }
 
 // ---------------------------------------------------------------------------
+// Ertalabki xabar (har kuni 05:00 va 07:00, Toshkent vaqti)
+// ---------------------------------------------------------------------------
+function formatUzDate(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('uz-UZ', {
+      timeZone: 'Asia/Tashkent',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(date);
+  } catch {
+    try {
+      return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Tashkent',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      }).format(date);
+    } catch {
+      return date.toISOString().slice(0, 10);
+    }
+  }
+}
+
+export function formatDigest({ name, dateStr, weather, remindersList = [], todoList = [] }) {
+  const lines = [];
+  lines.push(`🌅 <b>Xayrli tong, ${escapeHtml(name || 'Foydalanuvchi')}!</b>`);
+  lines.push(`📅 ${escapeHtml(dateStr)}`);
+  lines.push('');
+  lines.push(formatWeatherDetails(weather, 'Toshkent'));
+  lines.push('');
+
+  if (remindersList.length > 0) {
+    lines.push(`⏰ <b>Bugungi eslatmalar (${remindersList.length} ta):</b>`);
+    for (const r of remindersList) {
+      lines.push(`• <b>${escapeHtml(r.time)}</b> — ${escapeHtml(r.text)}`);
+    }
+  } else {
+    lines.push("⏰ <b>Bugungi eslatmalar:</b> yo'q");
+  }
+  lines.push('');
+
+  const pending = todoList.filter((t) => t && !t.done);
+  if (pending.length > 0) {
+    lines.push(`📋 <b>Eng muhim vazifalar (${pending.length} ta):</b>`);
+    pending.slice(0, 15).forEach((t, i) => {
+      lines.push(`${i + 1}. ${escapeHtml(t.text)}`);
+    });
+    if (pending.length > 15) lines.push(`… va yana ${pending.length - 15} ta vazifa`);
+  } else {
+    lines.push("📋 <b>Eng muhim vazifalar:</b> hozircha yo'q");
+    lines.push("➕ Qo'shish uchun: <code>/todo vazifa matni</code>");
+  }
+  lines.push('');
+  lines.push('💪 Yaxshi va samarali kun tilayman!');
+  return lines.join('\n');
+}
+
+async function buildDailyDigest(chatId) {
+  const data = await fetchWeatherData('Tashkent');
+  const weather = summarizeWeatherDay(data);
+  const remindersList = (reminders[chatId] || [])
+    .slice()
+    .sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  return formatDigest({
+    name: subscribers[chatId]?.name || process.env.OWNER_NAME || 'Foydalanuvchi',
+    dateStr: formatUzDate(new Date()),
+    weather,
+    remindersList,
+    todoList: todos[chatId] || [],
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Xush kelibsiz xabari
 // ---------------------------------------------------------------------------
 async function sendWelcomeMessage(chatId, firstName) {
@@ -594,9 +771,12 @@ Men LEGEND AI — sizning kunlik yordamchingizman. Sizga quyidagi masalalarda yo
 • /calc - Kalkulyator
 • /translate - Tarjimon
 • /password - Parol yaratish
+• /digest - Ertalabki xabarni hoziroq ko'rish
 • /game - O'yin
 • /stats - Statistika
 • /logout - Chiqish
+
+🌅 <b>Har kuni ertalab soat 05:00 va 07:00 da</b> Toshkent ob-havosi, bugungi eslatmalar va muhim vazifalaringiz haqida xabar yuboraman.
 
 💡 <b>Bugungi iqtibos:</b>
 "${escapeHtml(q.text)}"
@@ -654,6 +834,15 @@ Bu botga kirish uchun parol kerak.
           user.sessionStart = Date.now();
           user.waitingForPassword = false;
           user.loginAttempts = 0;
+
+          // Ertalabki xabar obunachisiga qo'shamiz (05:00 va 07:00)
+          const existing = subscribers[chatId];
+          subscribers[chatId] = {
+            name: msg.from?.first_name || existing?.name || 'Foydalanuvchi',
+            enabled: existing ? existing.enabled !== false : true,
+            addedAt: existing?.addedAt || Date.now(),
+          };
+          saveState();
 
           await sendMessage(
             chatId,
@@ -940,10 +1129,13 @@ To'xtatish uchun /cancel yuboring.
 📝 <b>Vazifalar va eslatmalar:</b>
 • /todo - Vazifalar ro'yxati
 • /todo &lt;matn&gt; - Vazifa qo'shish
+• /done &lt;raqam&gt; - Vazifani bajarilgan deb belgilash
+• /del &lt;raqam&gt; - Vazifani o'chirish
 • /note - Eslatma yozish
 • /notes - Barcha eslatmalar
 • /reminder - Eslatma qo'yish
 • /reminders - Barcha eslatmalar
+• /digest - Ertalabki xabar (on/off: /digest on | /digest off)
 
 🧮 <b>Hisoblash va tarjima:</b>
 • /calc - Kalkulyator
@@ -1202,6 +1394,80 @@ ${reminderList}
     );
   });
 
+  // /done <raqam> - vazifani bajarilgan deb belgilash
+  command(/^\/done(?:@\w+)?(?:\s+(\d+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const list = todos[chatId] || [];
+    const index = Number(match?.[1]) - 1;
+    if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
+      await sendMessage(chatId, "❌ Vazifa raqamini to'g'ri kiriting. Ro'yxat: /todo");
+      return;
+    }
+    list[index].done = true;
+    saveState();
+    await sendMessage(chatId, `✅ Bajarildi: <b>${escapeHtml(list[index].text)}</b>`);
+  });
+
+  // /del <raqam> - vazifani o'chirish
+  command(/^\/del(?:@\w+)?(?:\s+(\d+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const list = todos[chatId] || [];
+    const index = Number(match?.[1]) - 1;
+    if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
+      await sendMessage(chatId, "❌ Vazifa raqamini to'g'ri kiriting. Ro'yxat: /todo");
+      return;
+    }
+    const [removed] = list.splice(index, 1);
+    saveState();
+    await sendMessage(chatId, `🗑 O'chirildi: <b>${escapeHtml(removed.text)}</b>`);
+  });
+
+  // /digest - ertalabki xabar (hozir ko'rish / on / off)
+  command(/^\/digest(?:@\w+)?(?:\s+(\S+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const arg = String(match?.[1] || '').toLowerCase().trim();
+    const sub =
+      subscribers[chatId] ||
+      (subscribers[chatId] = {
+        name: msg.from?.first_name || 'Foydalanuvchi',
+        enabled: true,
+        addedAt: Date.now(),
+      });
+
+    if (arg === 'off' || arg === "o'chir" || arg === 'ochir') {
+      sub.enabled = false;
+      saveState();
+      await sendMessage(chatId, "🔕 Ertalabki xabar o'chirildi. Qayta yoqish: /digest on");
+      return;
+    }
+    if (arg === 'on' || arg === 'yoq') {
+      sub.enabled = true;
+      saveState();
+      await sendMessage(
+        chatId,
+        '🔔 Ertalabki xabar yoqildi. Har kuni soat 05:00 va 07:00 da (Toshkent vaqti) yuboriladi.',
+      );
+      return;
+    }
+
+    saveState();
+    await sendMessage(chatId, '🌅 Hozirgi kun uchun ertalabki xabar:');
+    const text = await buildDailyDigest(chatId);
+    await sendMessage(chatId, text);
+  });
+
   // /calc [ifoda]
   command(/^\/calc(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
     const chatId = String(msg.chat.id);
@@ -1370,6 +1636,8 @@ Botdan chiqdingiz. Qayta kirish uchun /start yuboring.
 function startReminderLoop() {
   const check = async () => {
     const now = tashkentParts();
+
+    // 1) Oddiy eslatmalar (har kuni belgilangan vaqtda)
     for (const [chatId, list] of Object.entries(reminders)) {
       if (!Array.isArray(list)) continue;
       for (const reminder of list) {
@@ -1380,6 +1648,26 @@ function startReminderLoop() {
             chatId,
             `⏰ <b>Eslatma!</b>\n\n📝 ${escapeHtml(reminder.text)}\n🕐 ${reminder.time}`,
           );
+        }
+      }
+    }
+
+    // 2) Ertalabki xabar: har kuni 05:00 va 07:00 (Toshkent vaqti)
+    if (DIGEST_SLOTS.includes(now.time)) {
+      for (const chatId of getDigestRecipients().keys()) {
+        if (!digestLog[chatId]) digestLog[chatId] = {};
+        if (digestLog[chatId][now.time] === now.date) continue;
+
+        // Ikki marta yubormaslik uchun avval belgilab qo'yamiz
+        digestLog[chatId][now.time] = now.date;
+        saveState();
+
+        try {
+          const text = await buildDailyDigest(chatId);
+          await sendMessage(chatId, text);
+          console.log(`🌅 Ertalabki xabar yuborildi: chat=${chatId}, slot=${now.time}`);
+        } catch (err) {
+          console.error('Ertalabki xabar yuborish xatosi:', err);
         }
       }
     }
@@ -1428,6 +1716,7 @@ async function registerBotCommands() {
       { command: 'notes', description: 'Eslatmalar ro\'yxati' },
       { command: 'reminder', description: 'Eslatma qo\'yish' },
       { command: 'reminders', description: 'Eslatmalar ro\'yxati' },
+      { command: 'digest', description: 'Ertalabki xabar (ob-havo, eslatmalar, vazifalar)' },
       { command: 'calc', description: 'Kalkulyator' },
       { command: 'translate', description: 'Tarjimon' },
       { command: 'game', description: 'Raqamni topish o\'yini' },

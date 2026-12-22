@@ -12,7 +12,20 @@ tarjimon, ob-havo, o'yin va boshqalar.
 | `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). Berilmasa, zaxira AI xizmatidan foydalaniladi |
 | `QWEN_MODEL` | Qwen modeli (standart: `qwen-plus`) |
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
+| `DIGEST_CHAT_IDS` | Ertalabki xabar doimiy yuboriladigan chat ID'lar (vergul bilan) |
+| `OWNER_NAME` | Ertalabki xabarda ishlatiladigan ism (ixtiyoriy) |
 | `PORT` | Hosting beradigan port (health-check server uchun) |
+
+## Ertalabki xabar (digest)
+
+Har kuni Toshkent vaqti bilan **05:00** va **07:00** da obunachilarga quyidagilar yuboriladi:
+
+- Toshkent shahri ob-havosi: hozirgi harorat, kunduzi/kechasi harorati, yomg'ir va qor ehtimoli (foizda), namlik, shamol;
+- bugungi eslatmalar (vaqti bilan);
+- bajarilmagan muhim vazifalar ro'yxati.
+
+Botga parol bilan kirgan foydalanuvchi avtomatik obunachi bo'ladi. `/digest` —
+xabarni hoziroq ko'rish, `/digest off` / `/digest on` — o'chirish/yoqish.
 
 ## Lokal ishga tushirish
 
