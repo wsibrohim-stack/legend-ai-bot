@@ -1,0 +1,1523 @@
+/**
+ * 🤖 LEGEND AI — Kunlik yordamchi Telegram bot (24/7)
+ *
+ * Lokal ishga tushirish:  npm run bot   (tokenlar .env faylida bo'lishi kerak)
+ * Hosting (Render):       npm install && npm start
+ *
+ * Muhit o'zgaruvchilari:
+ *   BOT_TOKEN        - Telegram bot tokeni (majburiy)
+ *   BOT_PASSWORD     - botga kirish paroli (standart: aix_917)
+ *   QWEN_API_KEY     - Alibaba DashScope (Qwen) API kaliti (sk-...)
+ *   QWEN_MODEL       - Qwen modeli (standart: qwen-plus)
+ *   QWEN_BASE_URL    - ixtiyoriy, OpenAI-mos endpoint
+ *   PORT             - hosting beradigan port (health-check server uchun)
+ */
+
+import TelegramBot from 'node-telegram-bot-api';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// ---------------------------------------------------------------------------
+// .env faylini yuklash (lokal ishlatish uchun; mavjud env o'zgaruvchilarni bosmaydi)
+// ---------------------------------------------------------------------------
+function loadDotEnv(file) {
+  try {
+    if (!fs.existsSync(file)) return;
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let value = trimmed.slice(eq + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (!(key in process.env)) process.env[key] = value;
+    }
+  } catch (err) {
+    console.error('.env faylini o\'qish xatosi:', err.message);
+  }
+}
+loadDotEnv(path.join(__dirname, '.env'));
+
+// ---------------------------------------------------------------------------
+// Sozlamalar
+// ---------------------------------------------------------------------------
+const TOKEN = (process.env.BOT_TOKEN || '').trim();
+const BOT_PASSWORD = process.env.BOT_PASSWORD || 'aix_917';
+const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24 soat
+
+const QWEN_API_KEY = (process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY || '').trim();
+const QWEN_MODEL = (process.env.QWEN_MODEL || 'qwen-plus').trim();
+const QWEN_BASE_URLS = process.env.QWEN_BASE_URL
+  ? [process.env.QWEN_BASE_URL.trim().replace(/\/+$/, '')]
+  : [
+      'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    ];
+// Qwen kaliti bo'lmaganda ishlatiladigan bepul zaxira AI xizmati
+const FALLBACK_AI_URL = 'https://text.pollinations.ai/openai';
+const FALLBACK_AI_MODEL = process.env.FALLBACK_AI_MODEL || 'openai-fast';
+
+const DATA_FILE = path.join(__dirname, 'bot-data.json');
+
+const SYSTEM_PROMPT =
+  "Siz LEGEND AI — Telegram orqali ishlaydigan aqlli yordamchisiz. " +
+  "Foydalanuvchiga asosan o'zbek tilida, qisqa, aniq va do'stona javob bering. " +
+  "Agar foydalanuvchi boshqa tilda yozsa, o'sha tilda javob bering. " +
+  "Matematik hisob-kitoblarni aniq bajaring va keraksiz uzun izohlardan qoching.";
+
+// ---------------------------------------------------------------------------
+// Holat (xotira + disk)
+// ---------------------------------------------------------------------------
+const users = {};
+const todos = {};
+const notes = {};
+const reminders = {};
+const gameSessions = {};
+const aiHistory = {};
+
+function loadState() {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    for (const [name, store] of [
+      ['todos', todos],
+      ['notes', notes],
+      ['reminders', reminders],
+    ]) {
+      if (raw && raw[name] && typeof raw[name] === 'object') {
+        for (const [chatId, list] of Object.entries(raw[name])) {
+          if (Array.isArray(list)) store[chatId] = list;
+        }
+      }
+    }
+    console.log('💾 Saqlangan ma\'lumotlar yuklandi');
+  } catch (err) {
+    console.error('Ma\'lumotlarni yuklash xatosi:', err.message);
+  }
+}
+
+let saveTimer = null;
+function saveState() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      fs.writeFileSync(DATA_FILE, JSON.stringify({ todos, notes, reminders }, null, 2), 'utf8');
+    } catch (err) {
+      console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
+    }
+  }, 500);
+}
+
+function getUser(chatId) {
+  const key = String(chatId);
+  if (!users[key]) {
+    users[key] = {
+      authenticated: false,
+      sessionStart: null,
+      loginAttempts: 0,
+      waitingForPassword: false,
+      waitingForNote: false,
+      waitingForReminder: false,
+      waitingForReminderTime: false,
+      pendingReminder: null,
+      waitingForCalc: false,
+      waitingForTranslate: false,
+      waitingForTranslateLang: false,
+      pendingTranslate: null,
+      waitingForAI: false,
+    };
+  }
+  return users[key];
+}
+
+function isAuthenticated(chatId) {
+  const user = getUser(chatId);
+  if (!user.authenticated) return false;
+  if (Date.now() - user.sessionStart > SESSION_DURATION) {
+    user.authenticated = false;
+    return false;
+  }
+  return true;
+}
+
+function resetWaitingStates(user) {
+  user.waitingForAI = false;
+  user.waitingForNote = false;
+  user.waitingForReminder = false;
+  user.waitingForReminderTime = false;
+  user.pendingReminder = null;
+  user.waitingForCalc = false;
+  user.waitingForTranslate = false;
+  user.waitingForTranslateLang = false;
+  user.pendingTranslate = null;
+}
+
+// ---------------------------------------------------------------------------
+// Yordamchi funksiyalar
+// ---------------------------------------------------------------------------
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function truncate(text, max = 3900) {
+  const str = String(text ?? '');
+  if (str.length <= max) return str;
+  return str.slice(0, max - 1) + '…';
+}
+
+function formatTime() {
+  try {
+    return new Intl.DateTimeFormat('uz-UZ', {
+      timeZone: 'Asia/Tashkent',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      weekday: 'long',
+    }).format(new Date());
+  } catch {
+    return new Date().toLocaleString();
+  }
+}
+
+function tashkentParts(date = new Date()) {
+  const fmt = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Tashkent',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const parts = {};
+  for (const p of fmt.formatToParts(date)) parts[p.type] = p.value;
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Bot obyekti va xabar yuborish
+// ---------------------------------------------------------------------------
+let bot = null;
+let healthServer = null;
+
+async function sendMessage(chatId, text, options = {}) {
+  const payload = { parse_mode: 'HTML', ...options };
+  try {
+    return await bot.sendMessage(chatId, text, payload);
+  } catch (err) {
+    console.error('sendMessage xatosi:', err.message);
+    try {
+      const plain = String(text).replace(/<[^>]+>/g, '');
+      return await bot.sendMessage(chatId, plain, { ...options, parse_mode: undefined });
+    } catch (err2) {
+      console.error('sendMessage (oddiy) xatosi:', err2.message);
+      return null;
+    }
+  }
+}
+
+function command(regex, handler) {
+  bot.onText(regex, (msg, match) => {
+    Promise.resolve(handler(msg, match)).catch((err) => {
+      console.error(`Buyruq xatosi (${regex}):`, err);
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP / AI yordamchilari
+// ---------------------------------------------------------------------------
+async function postJson(url, headers, body, timeoutMs = 45000) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // matn javob
+  }
+  return { ok: res.ok, status: res.status, json, text };
+}
+
+async function callQwen(messages) {
+  if (!QWEN_API_KEY) return null;
+  for (const base of QWEN_BASE_URLS) {
+    try {
+      const r = await postJson(
+        `${base}/chat/completions`,
+        { Authorization: `Bearer ${QWEN_API_KEY}` },
+        { model: QWEN_MODEL, messages, temperature: 0.7 },
+      );
+      const content = r.json?.choices?.[0]?.message?.content;
+      if (r.ok && typeof content === 'string' && content.trim()) return content.trim();
+      console.error(`Qwen API xatosi (${base}): ${r.status} ${String(r.text).slice(0, 200)}`);
+    } catch (err) {
+      console.error(`Qwen API bilan bog'lanish xatosi (${base}): ${err.message}`);
+    }
+  }
+  return null;
+}
+
+async function callFallbackAI(messages) {
+  try {
+    const r = await postJson(
+      FALLBACK_AI_URL,
+      {},
+      { model: FALLBACK_AI_MODEL, messages },
+      60000,
+    );
+    const content = r.json?.choices?.[0]?.message?.content;
+    if (r.ok && typeof content === 'string' && content.trim()) return content.trim();
+    console.error('Zaxira AI xatosi:', r.status, String(r.text).slice(0, 200));
+  } catch (err) {
+    console.error("Zaxira AI bilan bog'lanish xatosi:", err.message);
+  }
+  return null;
+}
+
+async function callAI(messages) {
+  if (QWEN_API_KEY) {
+    const qwen = await callQwen(messages);
+    if (qwen) return qwen;
+  }
+  return callFallbackAI(messages);
+}
+
+async function getAIResponse(chatId, text) {
+  if (!aiHistory[chatId]) aiHistory[chatId] = [];
+  const messages = [
+    { role: 'system', content: SYSTEM_PROMPT },
+    ...aiHistory[chatId].slice(-12),
+    { role: 'user', content: text },
+  ];
+  const reply = await callAI(messages);
+  if (!reply) return null;
+
+  aiHistory[chatId].push(
+    { role: 'user', content: text },
+    { role: 'assistant', content: reply },
+  );
+  if (aiHistory[chatId].length > 20) aiHistory[chatId] = aiHistory[chatId].slice(-20);
+  return reply;
+}
+
+async function sendAIAnswer(chatId, text) {
+  await sendMessage(chatId, "🤔 O'ylayapman...");
+  const reply = await getAIResponse(chatId, text);
+  if (!reply) {
+    const hint = QWEN_API_KEY ? '' : '\n\nℹ️ Qwen API kaliti (QWEN_API_KEY) hali sozlanmagan.';
+    await sendMessage(
+      chatId,
+      `❌ AI xizmatiga ulanib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.${hint}`,
+    );
+    return;
+  }
+  await sendMessage(chatId, `🤖 <b>AI javobi:</b>\n\n${escapeHtml(truncate(reply))}`);
+}
+
+// ---------------------------------------------------------------------------
+// Kalkulyator (xavfsiz parser, eval'siz)
+// ---------------------------------------------------------------------------
+export function evaluateExpression(input) {
+  const expr = String(input ?? '').replace(/\s+/g, '');
+  if (!expr || expr.length > 120) throw new Error("Noto'g'ri ifoda");
+  if (!/^[0-9+\-*/%().]+$/.test(expr)) throw new Error("Noto'g'ri belgilar");
+
+  let i = 0;
+  const peek = () => expr[i];
+
+  function parseExpression() {
+    let value = parseTerm();
+    while (peek() === '+' || peek() === '-') {
+      const op = expr[i++];
+      const rhs = parseTerm();
+      value = op === '+' ? value + rhs : value - rhs;
+    }
+    return value;
+  }
+
+  function parseTerm() {
+    let value = parseFactor();
+    while (peek() === '*' || peek() === '/' || peek() === '%') {
+      const op = expr[i++];
+      const rhs = parseFactor();
+      if ((op === '/' || op === '%') && rhs === 0) throw new Error("Nolga bo'lish mumkin emas");
+      value = op === '*' ? value * rhs : op === '/' ? value / rhs : value % rhs;
+    }
+    return value;
+  }
+
+  function parseFactor() {
+    if (peek() === '+') {
+      i++;
+      return parseFactor();
+    }
+    if (peek() === '-') {
+      i++;
+      return -parseFactor();
+    }
+    if (peek() === '(') {
+      i++;
+      const value = parseExpression();
+      if (peek() !== ')') throw new Error('Qavs yopilmagan');
+      i++;
+      return value;
+    }
+    const start = i;
+    while (i < expr.length && /[0-9.]/.test(expr[i])) i++;
+    if (start === i) throw new Error("Noto'g'ri ifoda");
+    const num = Number(expr.slice(start, i));
+    if (!Number.isFinite(num)) throw new Error("Noto'g'ri son");
+    return num;
+  }
+
+  const result = parseExpression();
+  if (i !== expr.length) throw new Error("Noto'g'ri ifoda");
+  if (!Number.isFinite(result)) throw new Error('Natija cheksiz');
+  return Math.round(result * 1e10) / 1e10;
+}
+
+// ---------------------------------------------------------------------------
+// Ob-havo (wttr.in; ishlamasa taxminiy ma'lumot)
+// ---------------------------------------------------------------------------
+const CITY_ALIASES = {
+  toshkent: 'Tashkent',
+  tashkent: 'Tashkent',
+  samarqand: 'Samarkand',
+  samarkand: 'Samarkand',
+  buxoro: 'Bukhara',
+  buxara: 'Bukhara',
+  xorazm: 'Khiva',
+  urganch: 'Urgench',
+  fargona: "Fergana",
+  "farg'ona": 'Fergana',
+  andijon: 'Andijan',
+  namangan: 'Namangan',
+  nukus: 'Nukus',
+  qarshi: 'Qarshi',
+  termiz: 'Termez',
+  jizzax: 'Jizzakh',
+  guliston: 'Guliston',
+  navoiy: 'Navoi',
+  navoi: 'Navoi',
+};
+
+const MOCK_WEATHER = {
+  tashkent: { temp: 28, condition: '☀️ Quyoshli', humidity: 35 },
+  samarkand: { temp: 26, condition: '⛅ Qisman bulutli', humidity: 40 },
+  bukhara: { temp: 32, condition: '☀️ Quyoshli', humidity: 25 },
+  nukus: { temp: 30, condition: '🌤 Ochiq', humidity: 30 },
+  fergana: { temp: 27, condition: '⛅ Qisman bulutli', humidity: 45 },
+  andijan: { temp: 26, condition: '🌤 Ochiq', humidity: 42 },
+  namangan: { temp: 27, condition: '☀️ Quyoshli', humidity: 38 },
+  khiva: { temp: 31, condition: '☀️ Quyoshli', humidity: 28 },
+  urgench: { temp: 31, condition: '☀️ Quyoshli', humidity: 28 },
+};
+
+export function weatherDescUz(code, fallback = '') {
+  if (code === 113) return '☀️ Quyoshli';
+  if ([116].includes(code)) return '⛅ Qisman bulutli';
+  if ([119, 122].includes(code)) return '☁️ Bulutli';
+  if ([143, 248, 260].includes(code)) return '🌫 Tumanli';
+  if ([200, 386, 389, 392, 395].includes(code)) return '⛈ Momaqaldiroq';
+  if ([227, 230, 323, 326, 329, 332, 335, 338, 368, 371].includes(code)) return '❄️ Qorli';
+  if ([179, 182, 185, 281, 284, 311, 314, 317, 320, 350, 362, 365, 374, 377].includes(code)) return '🌧 Muzli yomg\'ir';
+  if ([176, 263, 266, 293, 296, 299, 302, 305, 308, 353, 356, 359].includes(code)) return '🌧 Yomg\'irli';
+  return fallback || '🌤 Ochiq';
+}
+
+async function getWeather(city) {
+  const key = String(city).toLowerCase().trim();
+  const queryCity = CITY_ALIASES[key] || city;
+  try {
+    const res = await fetch(
+      `https://wttr.in/${encodeURIComponent(queryCity)}?format=j1`,
+      { signal: AbortSignal.timeout(12000), headers: { 'User-Agent': 'curl/8.0' } },
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const cur = data?.current_condition?.[0];
+      if (cur) {
+        return {
+          temp: Number(cur.temp_C),
+          feels: Number(cur.FeelsLikeC),
+          humidity: Number(cur.humidity),
+          wind: Number(cur.windspeedKmph),
+          condition: weatherDescUz(Number(cur.weatherCode), cur.weatherDesc?.[0]?.value || ''),
+          real: true,
+        };
+      }
+    }
+  } catch (err) {
+    console.error('Ob-havo xatosi:', err.message);
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Tarjimon
+// ---------------------------------------------------------------------------
+const translations = {
+  salom: { en: 'hello', ru: 'привет' },
+  rahmat: { en: 'thank you', ru: 'спасибо' },
+  ha: { en: 'yes', ru: 'да' },
+  yoq: { en: 'no', ru: 'нет' },
+  xayr: { en: 'goodbye', ru: 'до свидания' },
+  iltimos: { en: 'please', ru: 'пожалуйста' },
+  kechirasiz: { en: 'sorry', ru: 'извините' },
+  hello: { uz: 'salom', ru: 'привет' },
+  'thank you': { uz: 'rahmat', ru: 'спасибо' },
+  yes: { uz: 'ha', ru: 'да' },
+  no: { uz: 'yoq', ru: 'нет' },
+  goodbye: { uz: 'xayr', ru: 'до свидания' },
+  please: { uz: 'iltimos', ru: 'пожалуйста' },
+  sorry: { uz: 'kechirasiz', ru: 'извините' },
+  привет: { uz: 'salom', en: 'hello' },
+  спасибо: { uz: 'rahmat', en: 'thank you' },
+  да: { uz: 'ha', en: 'yes' },
+  нет: { uz: 'yoq', en: 'no' },
+  'до свидания': { uz: 'xayr', en: 'goodbye' },
+  пожалуйста: { uz: 'iltimos', en: 'please' },
+  извините: { uz: 'kechirasiz', en: 'sorry' },
+};
+const LANG_NAMES = { uz: "O'zbekcha", en: 'Inglizcha', ru: 'Ruscha' };
+
+async function translateText(text, lang) {
+  const entry = translations[String(text).toLowerCase().trim()];
+  if (entry && entry[lang]) return entry[lang];
+
+  const reply = await callAI([
+    {
+      role: 'system',
+      content:
+        "Siz professional tarjimonsiz. Faqat tarjima natijasini yozing, izoh yoki qo'shimcha so'z qo'shmang.",
+    },
+    {
+      role: 'user',
+      content: `Quyidagi matnni ${LANG_NAMES[lang]} tiliga tarjima qiling:\n\n${text}`,
+    },
+  ]);
+  return reply || null;
+}
+
+// ---------------------------------------------------------------------------
+// Motivatsion iqtiboslar
+// ---------------------------------------------------------------------------
+const quotes = [
+  { text: 'Har bir katta muvaffaqiyat kichik qadamlardan boshlanadi.', author: "Dono so'z" },
+  { text: 'Bugungi harakatingiz ertangi natijangizdir.', author: 'Anonim' },
+  { text: "Qiyinchiliklar - bu o'sish imkoniyatidir.", author: 'Anonim' },
+  { text: 'Orzuingiz uchun kurashing, u sizni kutmoqda.', author: "Dono so'z" },
+  { text: "Har kuni bir oz yaxshiroq bo'lishga harakat qiling.", author: 'Anonim' },
+  { text: 'Muvaffaqiyat - bu tayyorlanish va imkoniyatning uchrashuvidir.', author: 'Seneca' },
+  { text: "Eng katta to'siq - bu o'zingizning qo'rquvingiz.", author: 'Anonim' },
+  { text: 'Bugun qilingan ish ertaga qilingan ishdan yaxshiroq.', author: 'Benjamin Franklin' },
+  { text: 'Bilim - bu kuch, lekin amaliyot - bu kalit.', author: 'Anonim' },
+  { text: 'Har bir xato - bu yangi saboq.', author: "Dono so'z" },
+  { text: "Sabr qiling, mehnat qiling, natija albatta bo'ladi.", author: 'Anonim' },
+  { text: "Hayotda eng muhimi - to'xtamaslikdir.", author: 'Confucius' },
+  { text: "O'zingizga ishoning, boshqa hamma narsadan muhimroq.", author: 'Anonim' },
+  { text: "Yaxshi odamlar yaxshi ishlar qiladi, yaxshi ishlar yaxshi odamlarni yaratadi.", author: "Dono so'z" },
+  { text: "Qilgan ishingiz sizning shaxsiyatingizdir.", author: 'Anonim' },
+];
+
+function randomQuote() {
+  return quotes[crypto.randomInt(quotes.length)];
+}
+
+// ---------------------------------------------------------------------------
+// Xush kelibsiz xabari
+// ---------------------------------------------------------------------------
+async function sendWelcomeMessage(chatId, firstName) {
+  const hour = Number(
+    new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Tashkent',
+      hour: '2-digit',
+      hourCycle: 'h23',
+    }).format(new Date()),
+  );
+  let greeting = 'Xayrli kecha';
+  let emoji = '🌙';
+  if (hour >= 5 && hour < 12) {
+    greeting = 'Xayrli tong';
+    emoji = '🌅';
+  } else if (hour >= 12 && hour < 17) {
+    greeting = 'Xayrli kun';
+    emoji = '☀️';
+  } else if (hour >= 17 && hour < 21) {
+    greeting = 'Xayrli kech';
+    emoji = '🌆';
+  }
+
+  const q = randomQuote();
+  const message = `
+${emoji} <b>${greeting}, ${escapeHtml(firstName)}!</b>
+
+Men LEGEND AI — sizning kunlik yordamchingizman. Sizga quyidagi masalalarda yordam bera olaman:
+
+📋 <b>Asosiy buyruqlar:</b>
+• /ai - AI bilan suhbat
+• /help - Barcha buyruqlar
+• /time - Hozirgi vaqt
+• /weather - Ob-havo
+• /quote - Motivatsion iqtibos
+• /todo - Vazifalar ro'yxati
+• /note - Eslatma yozish
+• /reminder - Eslatma qo'yish
+• /calc - Kalkulyator
+• /translate - Tarjimon
+• /password - Parol yaratish
+• /game - O'yin
+• /stats - Statistika
+• /logout - Chiqish
+
+💡 <b>Bugungi iqtibos:</b>
+"${escapeHtml(q.text)}"
+— ${escapeHtml(q.author)}
+
+💬 Shunchaki savolingizni yozsangiz ham, AI javob beradi! 🚀
+  `;
+
+  await sendMessage(chatId, message.trim());
+}
+
+// ---------------------------------------------------------------------------
+// Buyruqlar va xabarlar
+// ---------------------------------------------------------------------------
+function registerHandlers() {
+  // /start
+  command(/^\/start(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    const user = getUser(chatId);
+
+    if (isAuthenticated(chatId)) {
+      await sendWelcomeMessage(chatId, msg.from?.first_name || 'Foydalanuvchi');
+      return;
+    }
+
+    user.waitingForPassword = true;
+    user.loginAttempts = 0;
+
+    await sendMessage(
+      chatId,
+      `
+🔐 <b>LEGEND AI</b>
+
+Bu botga kirish uchun parol kerak.
+
+🔑 Parolni kiriting:
+      `.trim(),
+    );
+  });
+
+  // Parol va erkin matnli xabarlar
+  bot.on('message', async (msg) => {
+    try {
+      const chatId = String(msg.chat.id);
+      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      if (!text) return;
+
+      const user = getUser(chatId);
+      const isCommand = text.startsWith('/');
+
+      // Parol kiritish rejimi
+      if (user.waitingForPassword && !isCommand) {
+        if (text === BOT_PASSWORD) {
+          user.authenticated = true;
+          user.sessionStart = Date.now();
+          user.waitingForPassword = false;
+          user.loginAttempts = 0;
+
+          await sendMessage(
+            chatId,
+            `
+✅ <b>Muvaffaqiyatli!</b>
+
+Parol to'g'ri. Botga xush kelibsiz! 🎉
+
+Buyruqlar ro'yxati uchun /help yuboring.
+            `.trim(),
+          );
+          await sendWelcomeMessage(chatId, msg.from?.first_name || 'Foydalanuvchi');
+        } else {
+          user.loginAttempts++;
+          if (user.loginAttempts >= 3) {
+            user.waitingForPassword = false;
+            await sendMessage(
+              chatId,
+              `
+❌ <b>Kirish rad etildi</b>
+
+3 marta noto'g'ri parol kiritildi.
+
+Qayta urinish uchun /start yuboring.
+              `.trim(),
+            );
+          } else {
+            await sendMessage(
+              chatId,
+              `❌ Noto'g'ri parol!\n\nQolgan urinishlar: ${3 - user.loginAttempts}\n\n🔑 Qayta parol kiriting:`,
+            );
+          }
+        }
+        return;
+      }
+
+      // Buyruqlar alohida handlerlarda ko'rib chiqiladi
+      if (isCommand) return;
+
+      // Autentifikatsiya tekshiruvi
+      if (!isAuthenticated(chatId)) {
+        await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+        return;
+      }
+
+      // AI suhbat rejimi (/ai dan keyin)
+      if (user.waitingForAI) {
+        user.waitingForAI = false;
+        await sendAIAnswer(chatId, text);
+        return;
+      }
+
+      // Eslatma matni kiritish rejimi
+      if (user.waitingForNote) {
+        user.waitingForNote = false;
+        if (!notes[chatId]) notes[chatId] = [];
+        notes[chatId].push({ text, date: formatTime(), id: Date.now() });
+        saveState();
+
+        await sendMessage(
+          chatId,
+          `
+✅ <b>Eslatma saqlandi!</b>
+
+📝 ${escapeHtml(text)}
+
+Barcha eslatmalarni ko'rish uchun /notes yuboring.
+          `.trim(),
+        );
+        return;
+      }
+
+      // Eslatma vaqti kiritish rejimi
+      if (user.waitingForReminderTime) {
+        const timeMatch = text.match(/^(\d{1,2}):(\d{2})$/);
+        const hours = timeMatch ? Number(timeMatch[1]) : NaN;
+        const minutes = timeMatch ? Number(timeMatch[2]) : NaN;
+        if (timeMatch && hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
+          if (!reminders[chatId]) reminders[chatId] = [];
+          const reminderText = user.pendingReminder || 'Eslatma';
+          const time = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+          reminders[chatId].push({
+            text: reminderText,
+            time,
+            id: Date.now(),
+            lastFired: null,
+          });
+          saveState();
+          user.waitingForReminderTime = false;
+          user.pendingReminder = null;
+
+          await sendMessage(
+            chatId,
+            `
+✅ <b>Eslatma qo'shildi!</b>
+
+📝 ${escapeHtml(reminderText)}
+⏰ Soat: ${time}
+
+Barcha eslatmalarni ko'rish uchun /reminders yuboring.
+            `.trim(),
+          );
+        } else {
+          await sendMessage(
+            chatId,
+            "❌ Vaqtni to'g'ri formatda kiriting (masalan: 14:30). Bekor qilish uchun /cancel yuboring.",
+          );
+        }
+        return;
+      }
+
+      // Eslatma matni kiritish rejimi (/reminder dan keyin)
+      if (user.waitingForReminder) {
+        user.pendingReminder = text;
+        user.waitingForReminder = false;
+        user.waitingForReminderTime = true;
+        await sendMessage(chatId, '⏰ Eslatma uchun vaqtni kiriting (masalan: 14:30):');
+        return;
+      }
+
+      // Kalkulyator rejimi
+      if (user.waitingForCalc) {
+        user.waitingForCalc = false;
+        try {
+          const result = evaluateExpression(text);
+          await sendMessage(
+            chatId,
+            `
+🧮 <b>Hisoblash natijasi:</b>
+
+📝 ${escapeHtml(text)} = <b>${escapeHtml(result)}</b>
+            `.trim(),
+          );
+        } catch (err) {
+          await sendMessage(
+            chatId,
+            `❌ Xato: ${escapeHtml(err.message)}.\n\nMasalan: 2+2, 10*5, 100/4`,
+          );
+        }
+        return;
+      }
+
+      // Tarjimon: til tanlash
+      if (user.waitingForTranslateLang) {
+        const lang = text.toLowerCase();
+        if (['uz', 'en', 'ru'].includes(lang)) {
+          user.pendingTranslate = { lang };
+          user.waitingForTranslateLang = false;
+          user.waitingForTranslate = true;
+          await sendMessage(
+            chatId,
+            `✅ ${LANG_NAMES[lang]} tiliga tarjima qilish uchun so'z yoki matn yuboring:`,
+          );
+        } else {
+          await sendMessage(chatId, "❌ Noto'g'ri til! Iltimos, uz, en yoki ru kiriting.");
+        }
+        return;
+      }
+
+      // Tarjimon: matn tarjimasi
+      if (user.waitingForTranslate) {
+        const targetLang = user.pendingTranslate?.lang || 'en';
+        user.waitingForTranslate = false;
+        user.pendingTranslate = null;
+
+        await sendMessage(chatId, '🔄 Tarjima qilinmoqda...');
+        const translated = await translateText(text, targetLang);
+        if (translated) {
+          await sendMessage(
+            chatId,
+            `
+🌍 <b>Tarjima:</b>
+
+📝 ${escapeHtml(text)}
+➡️ ${LANG_NAMES[targetLang]}: <b>${escapeHtml(translated)}</b>
+            `.trim(),
+          );
+        } else {
+          await sendMessage(
+            chatId,
+            "❌ Kechirasiz, tarjima qilib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.",
+          );
+        }
+        return;
+      }
+
+      // O'yin rejimi
+      if (gameSessions[chatId]) {
+        const guess = Number(text);
+        if (!Number.isInteger(guess)) {
+          await sendMessage(chatId, '❌ Iltimos, butun raqam kiriting!');
+          return;
+        }
+        gameSessions[chatId].attempts++;
+        const target = gameSessions[chatId].target;
+        const attempts = gameSessions[chatId].attempts;
+
+        if (guess === target) {
+          await sendMessage(
+            chatId,
+            `
+🎉 <b>Tabriklaymiz!</b>
+
+Siz raqamni topdingiz: <b>${target}</b>
+🔄 Urinishlar soni: ${attempts}
+
+${attempts <= 3 ? '🏆 Ajoyib!' : attempts <= 7 ? '⭐ Yaxshi!' : '💪 Keyingi safar omad!'}
+
+Yangi o'yin uchun /game yuboring.
+            `.trim(),
+          );
+          delete gameSessions[chatId];
+        } else if (guess < target) {
+          await sendMessage(chatId, `📈 Ko'proq! (${attempts}-urinish)`);
+        } else {
+          await sendMessage(chatId, `📉 Kamroq! (${attempts}-urinish)`);
+        }
+        return;
+      }
+
+      // Oddiy xabar — to'g'ridan-to'g'ri AI ga
+      await sendAIAnswer(chatId, text);
+    } catch (err) {
+      console.error('Xabar qayta ishlash xatosi:', err);
+    }
+  });
+
+  // /ai [savol]
+  command(/^\/ai(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const user = getUser(chatId);
+    const question = (match?.[1] || '').trim();
+
+    if (question) {
+      user.waitingForAI = false;
+      await sendAIAnswer(chatId, question);
+    } else {
+      user.waitingForAI = true;
+      await sendMessage(
+        chatId,
+        `
+🤖 <b>AI suhbat rejimi</b>
+
+Endi menga savolingizni yuboring. Men sizga yordam berishga harakat qilaman.
+
+To'xtatish uchun /cancel yuboring.
+        `.trim(),
+      );
+    }
+  });
+
+  // /cancel
+  command(/^\/cancel(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    const user = getUser(chatId);
+    resetWaitingStates(user);
+    await sendMessage(chatId, '✅ Bekor qilindi.');
+  });
+
+  // /help
+  command(/^\/help(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+
+    const helpMessage = `
+📚 <b>Yordam - Barcha buyruqlar</b>
+
+🤖 <b>AI:</b>
+• /ai &lt;savol&gt; - AI bilan suhbat (shunchaki xabar yozsangiz ham bo'ladi)
+• /cancel - Joriy rejimni bekor qilish
+
+⏰ <b>Vaqt va ob-havo:</b>
+• /time - Hozirgi vaqt
+• /weather &lt;shahar&gt; - Ob-havo
+• /quote - Motivatsion iqtibos
+
+📝 <b>Vazifalar va eslatmalar:</b>
+• /todo - Vazifalar ro'yxati
+• /todo &lt;matn&gt; - Vazifa qo'shish
+• /note - Eslatma yozish
+• /notes - Barcha eslatmalar
+• /reminder - Eslatma qo'yish
+• /reminders - Barcha eslatmalar
+
+🧮 <b>Hisoblash va tarjima:</b>
+• /calc - Kalkulyator
+• /translate - Tarjimon (uz/en/ru)
+• /password - Parol yaratish
+
+🎲 <b>Qiziqarli:</b>
+• /random - Tasodifiy son
+• /game - Raqamni topish o'yini
+
+📊 <b>Boshqa:</b>
+• /stats - Bot statistikasi
+• /logout - Chiqish
+
+💡 Maslahat: /ai buyrug'i bilan AI dan yordam oling!
+    `.trim();
+
+    await sendMessage(chatId, helpMessage);
+  });
+
+  // /time
+  command(/^\/time(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    await sendMessage(
+      chatId,
+      `🕐 <b>Hozirgi vaqt:</b>\n\n${escapeHtml(formatTime())}\n\n🌍 Vaqt zonasi: Asia/Tashkent`,
+    );
+  });
+
+  // /weather [shahar]
+  command(/^\/weather(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const city = (match?.[1] || 'Toshkent').trim();
+    const weather = await getWeather(city);
+
+    if (weather) {
+      await sendMessage(
+        chatId,
+        `
+🌤 <b>Ob-havo: ${escapeHtml(city)}</b>
+
+🌡 Harorat: ${weather.temp}°C${Number.isFinite(weather.feels) ? ` (his qilinadi: ${weather.feels}°C)` : ''}
+${escapeHtml(weather.condition)}
+💧 Namlik: ${weather.humidity}%
+💨 Shamol: ${weather.wind} km/soat
+        `.trim(),
+      );
+      return;
+    }
+
+    // Zaxira: taxminiy ma'lumot
+    const key = city.toLowerCase().trim();
+    const alias = (CITY_ALIASES[key] || key).toLowerCase();
+    let fallback = MOCK_WEATHER[alias];
+    if (!fallback) {
+      const conditions = ['☀️ Quyoshli', '⛅ Qisman bulutli', "🌧 Yomg'irli", '🌤 Ochiq', '☁️ Bulutli'];
+      fallback = {
+        temp: crypto.randomInt(15, 35),
+        condition: conditions[crypto.randomInt(conditions.length)],
+        humidity: crypto.randomInt(30, 70),
+      };
+    }
+    await sendMessage(
+      chatId,
+      `
+🌤 <b>Ob-havo: ${escapeHtml(city)}</b>
+
+🌡 Harorat: ${fallback.temp}°C
+${fallback.condition}
+💧 Namlik: ${fallback.humidity}%
+💨 Shamol: 5 m/s
+
+⚠️ Ma'lumot taxminiy (ob-havo xizmatiga ulanib bo'lmadi)
+      `.trim(),
+    );
+  });
+
+  // /quote
+  command(/^\/quote(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const q = randomQuote();
+    await sendMessage(
+      chatId,
+      `
+💭 <b>Kunlik iqtibos</b>
+
+"${escapeHtml(q.text)}"
+
+— <i>${escapeHtml(q.author)}</i>
+      `.trim(),
+    );
+  });
+
+  // /todo [matn]
+  command(/^\/todo(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+
+    const task = (match?.[1] || '').trim();
+    if (task) {
+      if (!todos[chatId]) todos[chatId] = [];
+      todos[chatId].push({ text: task, done: false, id: Date.now() });
+      saveState();
+      await sendMessage(
+        chatId,
+        `
+✅ <b>Vazifa qo'shildi!</b>
+
+📝 ${escapeHtml(task)}
+
+Barcha vazifalarni ko'rish uchun /todo yuboring.
+        `.trim(),
+      );
+      return;
+    }
+
+    if (!todos[chatId] || todos[chatId].length === 0) {
+      await sendMessage(
+        chatId,
+        `
+📋 <b>Vazifalar ro'yxati</b>
+
+Hozircha vazifalar yo'q.
+
+Vazifa qo'shish uchun: <code>/todo vazifa matni</code>
+        `.trim(),
+      );
+      return;
+    }
+
+    const todoList = todos[chatId]
+      .map((t, i) => `${t.done ? '✅' : '⬜'} ${i + 1}. ${escapeHtml(t.text)}`)
+      .join('\n');
+
+    await sendMessage(
+      chatId,
+      `
+📋 <b>Vazifalar ro'yxati (${todos[chatId].length} ta):</b>
+
+${todoList}
+
+✏️ Yangi vazifa: <code>/todo vazifa matni</code>
+      `.trim(),
+    );
+  });
+
+  // /note [matn]
+  command(/^\/note(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const user = getUser(chatId);
+    const noteText = (match?.[1] || '').trim();
+
+    if (noteText) {
+      if (!notes[chatId]) notes[chatId] = [];
+      notes[chatId].push({ text: noteText, date: formatTime(), id: Date.now() });
+      saveState();
+      await sendMessage(
+        chatId,
+        `
+✅ <b>Eslatma saqlandi!</b>
+
+📝 ${escapeHtml(noteText)}
+📅 ${escapeHtml(formatTime())}
+        `.trim(),
+      );
+    } else {
+      user.waitingForNote = true;
+      await sendMessage(chatId, '📝 Eslatma matnini yozing:');
+    }
+  });
+
+  // /notes
+  command(/^\/notes(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    if (!notes[chatId] || notes[chatId].length === 0) {
+      await sendMessage(chatId, "📝 Hozircha eslatmalar yo'q. /note buyrug'i orqali qo'shing.");
+      return;
+    }
+    const noteList = notes[chatId]
+      .map((n, i) => `${i + 1}. ${escapeHtml(n.text)}\n   📅 ${escapeHtml(n.date)}`)
+      .join('\n\n');
+    await sendMessage(
+      chatId,
+      `
+📝 <b>Barcha eslatmalar (${notes[chatId].length} ta):</b>
+
+${noteList}
+      `.trim(),
+    );
+  });
+
+  // /reminder [matn]
+  command(/^\/reminder(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const user = getUser(chatId);
+    const reminderText = (match?.[1] || '').trim();
+
+    if (reminderText) {
+      user.pendingReminder = reminderText;
+      user.waitingForReminderTime = true;
+      await sendMessage(chatId, '⏰ Eslatma uchun vaqtni kiriting (masalan: 14:30):');
+    } else {
+      user.waitingForReminder = true;
+      await sendMessage(chatId, '📝 Eslatma matnini yozing:');
+    }
+  });
+
+  // /reminders
+  command(/^\/reminders(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    if (!reminders[chatId] || reminders[chatId].length === 0) {
+      await sendMessage(chatId, "⏰ Hozircha eslatmalar yo'q. /reminder buyrug'i orqali qo'shing.");
+      return;
+    }
+    const reminderList = reminders[chatId]
+      .map((r, i) => `${i + 1}. ${escapeHtml(r.text)}\n   ⏰ Soat: ${escapeHtml(r.time)}`)
+      .join('\n\n');
+    await sendMessage(
+      chatId,
+      `
+⏰ <b>Barcha eslatmalar (${reminders[chatId].length} ta):</b>
+
+${reminderList}
+      `.trim(),
+    );
+  });
+
+  // /calc [ifoda]
+  command(/^\/calc(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const user = getUser(chatId);
+    const expression = (match?.[1] || '').trim();
+
+    if (expression) {
+      try {
+        const result = evaluateExpression(expression);
+        await sendMessage(
+          chatId,
+          `
+🧮 <b>Hisoblash natijasi:</b>
+
+📝 ${escapeHtml(expression)} = <b>${escapeHtml(result)}</b>
+          `.trim(),
+        );
+      } catch (err) {
+        await sendMessage(chatId, `❌ Xato: ${escapeHtml(err.message)}.`);
+      }
+    } else {
+      user.waitingForCalc = true;
+      await sendMessage(
+        chatId,
+        "🧮 Kalkulyator rejimi.\n\nMatematik ifodani yozing (masalan: 2+2, 10*5, 100/4)",
+      );
+    }
+  });
+
+  // /translate
+  command(/^\/translate(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const user = getUser(chatId);
+    user.waitingForTranslateLang = true;
+    await sendMessage(
+      chatId,
+      `
+🌍 <b>Tarjimon</b>
+
+Qaysi tilga tarjima qilmoqchisiz?
+
+• uz - O'zbekcha
+• en - Inglizcha
+• ru - Ruscha
+
+Til kodini yozing:
+      `.trim(),
+    );
+  });
+
+  // /random
+  command(/^\/random(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const randomNum = crypto.randomInt(1, 101);
+    await sendMessage(chatId, `🎲 Tasodifiy son: <b>${randomNum}</b>`);
+  });
+
+  // /password
+  command(/^\/password(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
+    let password = '';
+    for (let i = 0; i < 16; i++) password += chars[crypto.randomInt(chars.length)];
+
+    await sendMessage(
+      chatId,
+      `
+🔐 <b>Tasodifiy parol:</b>
+
+<code>${escapeHtml(password)}</code>
+
+📏 Uzunlik: 16 belgi
+💪 Kuchli parol
+      `.trim(),
+    );
+  });
+
+  // /game
+  command(/^\/game(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    gameSessions[chatId] = { target: crypto.randomInt(1, 101), attempts: 0 };
+    await sendMessage(
+      chatId,
+      `
+🎮 <b>Raqamni topish o'yini!</b>
+
+Men 1 dan 100 gacha raqam o'yladim. Uni topishga harakat qiling!
+
+Har safar sizga "ko'proq" yoki "kamroq" deb javob beraman.
+
+Raqamni yozing: 👇
+      `.trim(),
+    );
+  });
+
+  // /stats
+  command(/^\/stats(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const uptime = process.uptime();
+    const hours = Math.floor(uptime / 3600);
+    const minutes = Math.floor((uptime % 3600) / 60);
+    const seconds = Math.floor(uptime % 60);
+
+    const statsMsg = `
+📊 <b>Bot Statistikasi</b>
+
+⏱ Ishlash vaqti: ${hours}s ${minutes}d ${seconds}sek
+📦 Node.js: ${process.version}
+💾 Xotira: ${(process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2)} MB
+🤖 AI rejimi: ${QWEN_API_KEY ? `Qwen (${escapeHtml(QWEN_MODEL)})` : 'Zaxira AI xizmati'}
+
+📋 Vazifalar: ${todos[chatId]?.length || 0} ta
+📝 Eslatmalar: ${notes[chatId]?.length || 0} ta
+⏰ Eslatmalar: ${reminders[chatId]?.length || 0} ta
+    `.trim();
+
+    await sendMessage(chatId, statsMsg);
+  });
+
+  // /logout
+  command(/^\/logout(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    const user = getUser(chatId);
+    user.authenticated = false;
+    user.sessionStart = null;
+    user.waitingForPassword = false;
+    resetWaitingStates(user);
+    await sendMessage(
+      chatId,
+      `
+👋 <b>Chiqdingiz</b>
+
+Botdan chiqdingiz. Qayta kirish uchun /start yuboring.
+      `.trim(),
+    );
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Eslatmalarni tekshirish (har 20 soniyada)
+// ---------------------------------------------------------------------------
+function startReminderLoop() {
+  const check = async () => {
+    const now = tashkentParts();
+    for (const [chatId, list] of Object.entries(reminders)) {
+      if (!Array.isArray(list)) continue;
+      for (const reminder of list) {
+        if (reminder.time === now.time && reminder.lastFired !== now.date) {
+          reminder.lastFired = now.date;
+          saveState();
+          await sendMessage(
+            chatId,
+            `⏰ <b>Eslatma!</b>\n\n📝 ${escapeHtml(reminder.text)}\n🕐 ${reminder.time}`,
+          );
+        }
+      }
+    }
+  };
+
+  setInterval(() => {
+    check().catch((err) => console.error('Eslatma tekshiruvi xatosi:', err));
+  }, 20000);
+}
+
+// ---------------------------------------------------------------------------
+// Health-check server (Render Web Service uchun)
+// ---------------------------------------------------------------------------
+function startHealthServer() {
+  const port = process.env.PORT;
+  if (!port) return;
+
+  healthServer = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('LEGEND AI bot ishlayapti');
+  });
+
+  healthServer.on('error', (err) => {
+    console.error('Health server xatosi:', err.message);
+  });
+
+  healthServer.listen(Number(port), '0.0.0.0', () => {
+    console.log(`🌐 Health server ${port}-portda ishlayapti`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Botni ishga tushirish
+// ---------------------------------------------------------------------------
+async function registerBotCommands() {
+  try {
+    await bot.setMyCommands([
+      { command: 'start', description: 'Botni ishga tushirish' },
+      { command: 'ai', description: 'AI bilan suhbatlashish' },
+      { command: 'help', description: 'Barcha buyruqlar' },
+      { command: 'time', description: 'Hozirgi vaqt' },
+      { command: 'weather', description: 'Ob-havo' },
+      { command: 'quote', description: 'Motivatsion iqtibos' },
+      { command: 'todo', description: 'Vazifalar' },
+      { command: 'note', description: 'Eslatma yozish' },
+      { command: 'notes', description: 'Eslatmalar ro\'yxati' },
+      { command: 'reminder', description: 'Eslatma qo\'yish' },
+      { command: 'reminders', description: 'Eslatmalar ro\'yxati' },
+      { command: 'calc', description: 'Kalkulyator' },
+      { command: 'translate', description: 'Tarjimon' },
+      { command: 'game', description: 'Raqamni topish o\'yini' },
+      { command: 'stats', description: 'Statistika' },
+      { command: 'logout', description: 'Chiqish' },
+    ]);
+  } catch (err) {
+    console.error('setMyCommands xatosi:', err.message);
+  }
+}
+
+async function main() {
+  if (!TOKEN) {
+    console.error('❌ BOT_TOKEN topilmadi! .env fayliga yoki hosting muhitiga BOT_TOKEN kiriting.');
+    process.exit(1);
+  }
+
+  loadState();
+
+  bot = new TelegramBot(TOKEN, {
+    polling: {
+      interval: 300,
+      autoStart: true,
+      params: { timeout: 10 },
+    },
+  });
+
+  bot.on('polling_error', (error) => {
+    console.error('⚠️ Polling xatosi:', error.code || '', error.message);
+  });
+
+  bot.on('webhook_error', (error) => {
+    console.error('⚠️ Webhook xatosi:', error.message);
+  });
+
+  registerHandlers();
+  startReminderLoop();
+  startHealthServer();
+
+  try {
+    const me = await bot.getMe();
+    console.log(`🤖 Bot ishga tushdi: @${me.username} (${me.first_name})`);
+  } catch (err) {
+    console.error('❌ Bot tokenini tekshirib bo\'lmadi:', err.message);
+  }
+
+  await registerBotCommands();
+
+  console.log('🔐 Parol himoyasi faol');
+  console.log(QWEN_API_KEY ? `🌐 AI: Qwen (${QWEN_MODEL})` : '🌐 AI: zaxira xizmati (QWEN_API_KEY berilmagan)');
+  console.log('⏰ 24/7 ishlash rejimi faol');
+  console.log('✅ Bot tayyor va ishlashga tayyor!');
+}
+
+process.on('uncaughtException', (error) => {
+  console.error('❌ Kutilmagan xatolik:', error);
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('❌ Promise xatosi:', reason);
+});
+
+process.on('SIGINT', () => {
+  console.log('\n🛑 Bot to\'xtatildi.');
+  try {
+    bot?.stopPolling();
+  } catch {
+    // e'tiborsiz
+  }
+  healthServer?.close();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  console.log('\n🛑 Bot to\'xtatildi (SIGTERM).');
+  try {
+    bot?.stopPolling();
+  } catch {
+    // e'tiborsiz
+  }
+  healthServer?.close();
+  process.exit(0);
+});
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+if (isMain) {
+  main().catch((err) => {
+    console.error('❌ Botni ishga tushirish xatosi:', err);
+    process.exit(1);
+  });
+}
+
+export { tashkentParts };
