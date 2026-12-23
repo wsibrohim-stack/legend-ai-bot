@@ -1773,6 +1773,7 @@ export function buildHelpText() {
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
     '• <code>/time</code> · <code>/weather [shahar]</code> · <code>/quote</code>',
+    '• <code>/parollar</code> — parollar seyfi',
     '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
     '• <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
     '',
@@ -2452,6 +2453,16 @@ To'xtatish uchun /cancel yuboring.
     await sendQuote(chatId);
   });
 
+  // /parollar - parollar seyfi
+  command(/^\/(?:parollar|passwords)(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    await sendVaultMenu(chatId);
+  });
+
   // /todo [matn]
   command(/^\/todo(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
     const chatId = String(msg.chat.id);
@@ -2980,6 +2991,7 @@ async function registerBotCommands() {
       { command: 'weather', description: 'Ob-havo' },
       { command: 'quote', description: 'Motivatsion iqtibos' },
       { command: 'todo', description: 'Vazifalar' },
+      { command: 'parollar', description: 'Parollar seyfi' },
       { command: 'note', description: 'Yozuv qo\'shish' },
       { command: 'notes', description: 'Yozuvlar ro\'yxati' },
       { command: 'reminder', description: 'Eslatma qo\'yish' },
