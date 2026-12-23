@@ -67,11 +67,11 @@ const TOKEN = (process.env.BOT_TOKEN || '').trim();
 const ENV_BOT_PASSWORD = (process.env.BOT_PASSWORD || '').trim();
 // Yashirin admin sozlamalari: tizimga kirgandan keyin shu so'z yozilsa panel ochiladi
 const ADMIN_SETTINGS_TRIGGER = 'admin917';
-// Asosiy egasi: yashirin admin sozlamalari va parolni o'zgartirish faqat shu hisobda ishlaydi.
-// Boshqa Telegram hisoblari ham to'g'ri kirish paroli bilan foydalanishi mumkin
-// (ularning vazifalari, eslatmalari va seyfi o'z chatiga alohida saqlanadi).
+// Shaxsiy bot: barcha Telegram hisoblari bitta umumiy ma'lumot maydonidan foydalanadi.
+// OWNER_CHAT_ID berilgan bo'lsa, vazifalar/eslatmalar/yozuvlar/seyf shu kalit ostida saqlanadi;
+// boshqa hisoblar ham xuddi shu ma'lumotlarni ko'radi.
 const OWNER_CHAT_ID = (process.env.OWNER_CHAT_ID || '').trim();
-const isOwnerChat = (chatId) => !OWNER_CHAT_ID || String(chatId) === OWNER_CHAT_ID;
+const dataKey = (chatId) => String(OWNER_CHAT_ID || chatId);
 const VAULT_KEY = (process.env.VAULT_KEY || '').trim();
 const vaultCipherKey = VAULT_KEY ? crypto.scryptSync(VAULT_KEY, 'legend-vault', 32) : null;
 const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24 soat
@@ -219,21 +219,21 @@ db.exec('CREATE TABLE personal (chat_id TEXT, name TEXT, value TEXT, PRIMARY KEY
 export function setPersonal(chatId, name, value) {
   if (!vaultCipherKey) return false;
   db.prepare('INSERT OR REPLACE INTO personal VALUES (?, ?, ?)')
-    .run(String(chatId), name.slice(0, 50), encryptSecret(value.slice(0, 300)));
+    .run(dataKey(chatId), name.slice(0, 50), encryptSecret(value.slice(0, 300)));
   saveState();
   return true;
 }
 
 export function listPersonal(chatId) {
   return db.prepare('SELECT name, value FROM personal WHERE chat_id = ? ORDER BY rowid')
-    .all(String(chatId))
+    .all(dataKey(chatId))
     .map((row) => ({ name: row.name, value: decryptSecret(row.value) }));
 }
 
 export function deletePersonal(chatId, number) {
   const row = listPersonal(chatId)[number - 1];
   if (!row) return false;
-  db.prepare('DELETE FROM personal WHERE chat_id = ? AND name = ?').run(String(chatId), row.name);
+  db.prepare('DELETE FROM personal WHERE chat_id = ? AND name = ?').run(dataKey(chatId), row.name);
   saveState();
   return true;
 }
@@ -1029,8 +1029,9 @@ async function callAI(messages, fallbackMessages = messages) {
 }
 
 export function assistantContextLines(chatId) {
+  const key = dataKey(chatId);
   const lines = [];
-  const remList = (reminders[chatId] || [])
+  const remList = (reminders[key] || [])
     .slice()
     .sort((a, b) => String(a.time).localeCompare(String(b.time)));
   if (remList.length) {
@@ -1039,14 +1040,14 @@ export function assistantContextLines(chatId) {
       lines.push(`- ${r.time}: ${String(r.text || '').replace(/\n/g, ' ').slice(0, 200)}`);
     }
   }
-  const pending = (todos[chatId] || []).filter((t) => t && !t.done);
+  const pending = (todos[key] || []).filter((t) => t && !t.done);
   if (pending.length) {
     lines.push('Bajarilmagan vazifalar:');
     for (const t of pending.slice(0, 10)) {
       lines.push(`- ${String(t.text || '').replace(/\n/g, ' ').slice(0, 200)}`);
     }
   }
-  const noteList = notes[chatId] || [];
+  const noteList = notes[key] || [];
   if (noteList.length) {
     lines.push("So'nggi yozuvlar:");
     for (const n of noteList.slice(-5)) {
@@ -1103,28 +1104,29 @@ export function buildSystemPrompt(chatId, question, schedule, includePersonal = 
 }
 
 async function getAIResponse(chatId, text) {
-  if (!aiHistory[chatId]) aiHistory[chatId] = [];
+  const key = dataKey(chatId);
+  if (!aiHistory[key]) aiHistory[key] = [];
   const schedule = await sst.fetchSchedule();
   const system = buildSystemPrompt(chatId, text, schedule);
   const messages = [
     { role: 'system', content: system },
-    ...aiHistory[chatId].slice(-12),
+    ...aiHistory[key].slice(-12),
     { role: 'user', content: text },
   ];
   // Qwen ishlamay zaxira AI ga o'tsa, shaxsiy ma'lumotlar yuborilmaydi.
   const safeMessages = [
     { role: 'system', content: buildSystemPrompt(chatId, text, schedule, false) },
-    ...aiHistory[chatId].slice(-12),
+    ...aiHistory[key].slice(-12),
     { role: 'user', content: text },
   ];
   const reply = await callAI(messages, safeMessages);
   if (!reply) return null;
 
-  aiHistory[chatId].push(
+  aiHistory[key].push(
     { role: 'user', content: text },
     { role: 'assistant', content: reply },
   );
-  if (aiHistory[chatId].length > 20) aiHistory[chatId] = aiHistory[chatId].slice(-20);
+  if (aiHistory[key].length > 20) aiHistory[key] = aiHistory[key].slice(-20);
   return reply;
 }
 
@@ -1388,8 +1390,9 @@ export async function buildMorningDigest(chatId, nowInfo = null, weatherData = u
         : null
       : weatherData;
   const schedule = sched === undefined ? await sst.fetchSchedule() : sched;
+  const key = dataKey(chatId);
   const lessons = sst.lessonsFor(schedule, now);
-  const remindersList = (reminders[chatId] || [])
+  const remindersList = (reminders[key] || [])
     .slice()
     .sort((a, b) => String(a.time).localeCompare(String(b.time)));
   return formatDigest({
@@ -1397,7 +1400,7 @@ export async function buildMorningDigest(chatId, nowInfo = null, weatherData = u
     dateStr: sst.formatUzDate(now, true),
     weather: w,
     remindersList,
-    todoList: todos[chatId] || [],
+    todoList: todos[key] || [],
     lessons,
     scheduleAvailable: Boolean(schedule),
     weekday: now.weekday,
@@ -1452,11 +1455,12 @@ function reportWeatherBlock(weatherData) {
 export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined, sched = undefined) {
   const now = nowInfo || sst.tashkentNow();
   const tomorrow = sst.addDays(now, 1);
-  const allTodos = todos[chatId] || [];
+  const key = dataKey(chatId);
+  const allTodos = todos[key] || [];
   const pending = allTodos.filter((t) => t && !t.done);
   const done = allTodos.length - pending.length;
-  const rems = (reminders[chatId] || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
-  const noteList = notes[chatId] || [];
+  const rems = (reminders[key] || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const noteList = notes[key] || [];
   const lessonRow = (it) =>
     `<code>${escapeHtml(it.start || '')}</code>  ${escapeHtml(it.subject || '—')}` +
     (it.room ? ` <i>(${escapeHtml(it.room)})</i>` : '');
@@ -1565,7 +1569,7 @@ export async function buildStartBrief(chatId, { prefix = '', weatherData = undef
     );
   }
 
-  const pending = (todos[chatId] || []).filter((t) => t && !t.done);
+  const pending = (todos[dataKey(chatId)] || []).filter((t) => t && !t.done);
   if (pending.length > 0) {
     const lines = [`📋 <b>Bugungi vazifalar (${pending.length} ta):</b>`];
     pending.slice(0, 10).forEach((t, i) => {
@@ -1635,7 +1639,7 @@ function ensureTodoIds(list) {
 }
 
 function findTodo(chatId, id) {
-  const list = todos[chatId] || [];
+  const list = todos[dataKey(chatId)] || [];
   ensureTodoIds(list);
   const index = list.findIndex((t) => t && String(t.id) === String(id));
   if (index < 0) return null;
@@ -1643,8 +1647,9 @@ function findTodo(chatId, id) {
 }
 
 export function addTodo(chatId, text) {
-  if (!todos[chatId]) todos[chatId] = [];
-  const list = todos[chatId];
+  const key = dataKey(chatId);
+  if (!todos[key]) todos[key] = [];
+  const list = todos[key];
   const task = {
     text: String(text).slice(0, 500),
     done: false,
@@ -1731,7 +1736,7 @@ function shortText(value, max = 90) {
 }
 
 export function todoMenuView(chatId) {
-  const list = todos[chatId] || [];
+  const list = todos[dataKey(chatId)] || [];
   const pendingCount = list.filter((t) => t && !t.done).length;
   const text = [
     '📋 <b>VAZIFALAR</b>',
@@ -1748,7 +1753,7 @@ export function todoMenuView(chatId) {
 }
 
 export function todoListView(chatId) {
-  const list = (todos[chatId] || []).filter(Boolean);
+  const list = (todos[dataKey(chatId)] || []).filter(Boolean);
   ensureTodoIds(list);
   if (!list.length) {
     return {
@@ -1853,7 +1858,7 @@ function ensurePasswordIds(list) {
 }
 
 function findPassword(chatId, id) {
-  const list = passwords[chatId] || [];
+  const list = passwords[dataKey(chatId)] || [];
   ensurePasswordIds(list);
   const index = list.findIndex((p) => p && String(p.id) === String(id));
   if (index < 0) return null;
@@ -1898,8 +1903,9 @@ function encryptOldPasswords() {
 
 export function addPassword(chatId, name, secret) {
   if (!vaultCipherKey) return null;
-  if (!passwords[chatId]) passwords[chatId] = [];
-  const list = passwords[chatId];
+  const key = dataKey(chatId);
+  if (!passwords[key]) passwords[key] = [];
+  const list = passwords[key];
   const entry = {
     name: String(name).slice(0, 100),
     secret: encryptSecret(String(secret).slice(0, 500)),
@@ -1925,7 +1931,7 @@ function vaultDate(iso) {
 }
 
 export function vaultMenuView(chatId) {
-  const list = passwords[chatId] || [];
+  const list = passwords[dataKey(chatId)] || [];
   const text = [
     '🔐 <b>PAROLLAR SEYFI</b>',
     '',
@@ -1941,7 +1947,7 @@ export function vaultMenuView(chatId) {
 }
 
 export function vaultListView(chatId) {
-  const list = (passwords[chatId] || []).filter(Boolean);
+  const list = (passwords[dataKey(chatId)] || []).filter(Boolean);
   ensurePasswordIds(list);
   if (!list.length) {
     return {
@@ -2007,7 +2013,7 @@ async function sendVaultMenu(chatId) {
 }
 
 async function sendNotesList(chatId) {
-  const list = notes[chatId] || [];
+  const list = notes[dataKey(chatId)] || [];
   if (!list.length) {
     await sendWithMenu(
       chatId,
@@ -2313,14 +2319,10 @@ Qayta urinish uchun /start yuboring.
         return;
       }
 
-      // Yashirin admin sozlamalari: faqat asosiy (egasi) hisob uchun
+      // Yashirin admin sozlamalari: tizimga kirgan har qanday hisobdan ochiladi
       if (isAdminSettingsTrigger(text)) {
         resetWaitingStates(user);
         await deleteUserMessage(chatId, msg.message_id);
-        if (!isOwnerChat(chatId)) {
-          await sendMessage(chatId, "⛔ Bu bo'lim faqat asosiy akkaunt uchun.");
-          return;
-        }
         const view = buildAdminSettingsView();
         await sendMessage(chatId, view.text, {
           reply_markup: { inline_keyboard: view.keyboard },
@@ -2462,8 +2464,9 @@ Qayta urinish uchun /start yuboring.
       // Eslatma matni kiritish rejimi
       if (user.waitingForNote) {
         user.waitingForNote = false;
-        if (!notes[chatId]) notes[chatId] = [];
-        notes[chatId].push({ text, date: formatTime(), id: Date.now() });
+        const key = dataKey(chatId);
+        if (!notes[key]) notes[key] = [];
+        notes[key].push({ text, date: formatTime(), id: Date.now() });
         saveState();
 
         await sendWithMenu(
@@ -2641,10 +2644,6 @@ Yangi o'yin uchun /game yuboring.
       const user = getUser(chatId);
 
       if (data.startsWith('admin:')) {
-        if (!isOwnerChat(chatId)) {
-          await safeAnswerCallback(query, "⛔ Bu bo'lim faqat asosiy akkaunt uchun.", true);
-          return;
-        }
         const [, action] = data.split(':');
         if (action === 'menu') {
           resetWaitingStates(user);
@@ -2957,8 +2956,9 @@ To'xtatish uchun /cancel yuboring.
     const noteText = (match?.[1] || '').trim();
 
     if (noteText) {
-      if (!notes[chatId]) notes[chatId] = [];
-      notes[chatId].push({ text: noteText, date: formatTime(), id: Date.now() });
+      const key = dataKey(chatId);
+      if (!notes[key]) notes[key] = [];
+      notes[key].push({ text: noteText, date: formatTime(), id: Date.now() });
       saveState();
       await sendMessage(
         chatId,
@@ -2982,17 +2982,18 @@ To'xtatish uchun /cancel yuboring.
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
       return;
     }
-    if (!notes[chatId] || notes[chatId].length === 0) {
+    const noteKey = dataKey(chatId);
+    if (!notes[noteKey] || notes[noteKey].length === 0) {
       await sendMessage(chatId, "📝 Hozircha eslatmalar yo'q. /note buyrug'i orqali qo'shing.");
       return;
     }
-    const noteList = notes[chatId]
+    const noteList = notes[noteKey]
       .map((n, i) => `${i + 1}. ${escapeHtml(n.text)}\n   📅 ${escapeHtml(n.date)}`)
       .join('\n\n');
     await sendMessage(
       chatId,
       `
-📝 <b>Barcha eslatmalar (${notes[chatId].length} ta):</b>
+📝 <b>Barcha eslatmalar (${notes[noteKey].length} ta):</b>
 
 ${noteList}
       `.trim(),
@@ -3044,7 +3045,7 @@ ${noteList}
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
       return;
     }
-    const list = todos[chatId] || [];
+    const list = todos[dataKey(chatId)] || [];
     ensureTodoIds(list);
     const index = Number(match?.[1]) - 1;
     if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
@@ -3062,7 +3063,7 @@ ${noteList}
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
       return;
     }
-    const list = todos[chatId] || [];
+    const list = todos[dataKey(chatId)] || [];
     ensureTodoIds(list);
     const index = Number(match?.[1]) - 1;
     if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
@@ -3146,7 +3147,7 @@ ${noteList}
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
       return;
     }
-    const list = notes[chatId] || [];
+    const list = notes[dataKey(chatId)] || [];
     const index = Number(match?.[1]) - 1;
     if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
       await sendMessage(chatId, "❌ Yozuv raqamini to'g'ri kiriting. Ro'yxat: /notes");
@@ -3292,9 +3293,9 @@ Raqamni yozing: 👇
 💾 Xotira: ${(process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2)} MB
 🤖 AI rejimi: ${OPENAI_API_KEY ? `OpenAI (${escapeHtml(OPENAI_MODEL)})` : QWEN_API_KEY ? `Qwen (${escapeHtml(QWEN_MODEL)})` : 'Zaxira AI xizmati'}
 
-📋 Vazifalar: ${todos[chatId]?.length || 0} ta
-📝 Eslatmalar: ${notes[chatId]?.length || 0} ta
-⏰ Eslatmalar: ${reminders[chatId]?.length || 0} ta
+📋 Vazifalar: ${todos[dataKey(chatId)]?.length || 0} ta
+📝 Eslatmalar: ${notes[dataKey(chatId)]?.length || 0} ta
+⏰ Eslatmalar: ${reminders[dataKey(chatId)]?.length || 0} ta
     `.trim();
 
     await sendMessage(chatId, statsMsg);
@@ -3552,14 +3553,15 @@ export function shouldSelfPing(now = tashkentParts(), source = reminders, catchu
 /** Berilgan vaqtda yuborilishi kerak bo'lgan eslatmalar ro'yxati (sof mantiq). */
 export function dueReminders(now, source = reminders, catchup = REMINDER_CATCHUP_MINUTES) {
   const due = [];
-  for (const [chatId, list] of Object.entries(source || {})) {
+  for (const [key, list] of Object.entries(source || {})) {
     if (!Array.isArray(list)) continue;
     for (const reminder of list) {
       if (!reminder) continue;
       const occ = reminderOccurrence(reminder, now, catchup);
       if (!occ) continue;
       if (reminder.lastFired === occ.occurrenceDate) continue;
-      due.push({ chatId, reminder, ...occ });
+      // Umumiy ro'yxatdagi eslatma qaysi hisobda qo'shilgan bo'lsa, o'shanga yuboriladi
+      due.push({ chatId: String(reminder.chatId || key), reminder, ...occ });
     }
   }
   return due;
@@ -3572,7 +3574,7 @@ function ensureReminderIds(list) {
 }
 
 function findReminder(chatId, id) {
-  const list = reminders[chatId] || [];
+  const list = reminders[dataKey(chatId)] || [];
   ensureReminderIds(list);
   const index = list.findIndex((r) => r && String(r.id) === String(id));
   if (index < 0) return null;
@@ -3582,8 +3584,9 @@ function findReminder(chatId, id) {
 export function addReminder(chatId, text, time) {
   const normalized = parseReminderTime(time);
   if (!normalized) return null;
-  if (!reminders[chatId]) reminders[chatId] = [];
-  const list = reminders[chatId];
+  const key = dataKey(chatId);
+  if (!reminders[key]) reminders[key] = [];
+  const list = reminders[key];
   ensureReminderIds(list);
   let id = Date.now();
   while (list.some((r) => r && String(r.id) === String(id))) id += 1;
@@ -3591,6 +3594,7 @@ export function addReminder(chatId, text, time) {
     text: String(text || 'Eslatma').slice(0, 500),
     time: normalized,
     id,
+    chatId: String(chatId),
     lastFired: null,
     enabled: true,
     created_at: new Date().toISOString(),
@@ -3646,7 +3650,7 @@ function reminderConfirmationView(reminder) {
 }
 
 export function remindersListView(chatId) {
-  const list = (reminders[chatId] || []).filter(Boolean);
+  const list = (reminders[dataKey(chatId)] || []).filter(Boolean);
   ensureReminderIds(list);
   if (!list.length) {
     return {
