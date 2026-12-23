@@ -1,7 +1,46 @@
-# 🤖 LEGEND AI — Telegram bot
+# 🤖 LEGEND AI — @cslegend_ai_bot
 
-Kunlik yordamchi Telegram bot: AI suhbat, vazifalar, eslatmalar, kalkulyator,
-tarjimon, ob-havo, o'yin va boshqalar.
+Kunlik yordamchi Telegram bot: AI suhbat, SST-101 dars jadvali, ob-havo, vaqt,
+vazifalar, yozuvlar, eslatmalar, kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
+
+## Pastki menyu tugmalari
+
+Kirgandan keyin pastda doimiy tugmalar chiqadi:
+
+- 🌤 Ob-havo · 🕐 Vaqt
+- 📋 Vazifalar · 📝 Yozuvlar
+- 💭 Iqtibos · 📊 Hisobot
+- ❓ Yordam
+
+Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vaqt», «vazifalar»,
+«yozuvlar», «iqtibos», «hisobot», «yordam»).
+
+## Kunlik rejim (Toshkent, UTC+5)
+
+| Vaqt | Voqea |
+| --- | --- |
+| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar. Kechikish oynasi: 06:30–10:30. |
+| **23:00** | 🌙 To'liq kunlik hisobot: ob-havo (ertangi kun bilan), bugungi darslar va holati, eslatmalar, vazifalar (bugun bajarilganlari bilan), yozuvlar, ertangi darslar, jadval sinxron holati, uyqu rejimi. Kechikish oynasi: 23:00–23:50. |
+| **23:00–06:00** | 😴 Uyqu rejimi — tashqi ping yuborilmaydi, Render bepul serveri uxlaydi. |
+
+Har bir chatga xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
+
+- `/digest` — ertalabki xabarni hoziroq ko'rish; `/digest on` / `/digest off` — obuna.
+- `/hisobot` (yoki `/report`) — kunlik hisobotni hoziroq ko'rish; `/hisobot on` / `/hisobot off` — obuna.
+
+## Dars jadvali (SST-101)
+
+- Manba: `https://raw.githubusercontent.com/wsibrohim-stack/sst-jadval-bot/data/schedule.json`
+  (o'zgartirish: `SST_SCHEDULE_URL`). 5 daqiqa kesh, xato bo'lsa eski nusxa ishlatiladi.
+- `/bugun` — bugungi darslar, `/ertaga` — ertangi darslar.
+- AI jadval ma'lumotini **faqat savol jadvalga aloqador bo'lsa** (bugun/ertaga/indin/hozir,
+  hafta kuni, «dars», «jadval», «hafta» va h.k.) oladi. Umumiy savollarda jadval qo'shilmaydi.
+- AI promptiga Toshkent sanasi/vaqti, shaxsiy eslatmalar/vazifalar/yozuvlar ham qo'shiladi.
+
+## Ob-havo
+
+- Asosiy manba: `wttr.in` (j1), zaxira: Open-Meteo (geokodlash + prognoz).
+- Ma'lumot olinmasa «Ob-havo ma'lumotini olib bo'lmadi» deb yoziladi — soxta/taxminiy ma'lumot yo'q.
 
 ## Muhit o'zgaruvchilari
 
@@ -12,8 +51,14 @@ tarjimon, ob-havo, o'yin va boshqalar.
 | `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). Berilmasa, zaxira AI xizmatidan foydalaniladi |
 | `QWEN_MODEL` | Qwen modeli (standart: `qwen-plus`) |
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
-| `DIGEST_CHAT_IDS` | Ertalabki xabar doimiy yuboriladigan chat ID'lar (vergul bilan) |
-| `OWNER_NAME` | Ertalabki xabarda ishlatiladigan ism (ixtiyoriy) |
+| `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
+| `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
+| `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
+| `FULL_REPORT_TIME` | Kunlik hisobot vaqti (standart `23:00`) |
+| `NIGHT_FROM` / `MORNING_FROM` | Uyqu rejimi chegaralari (standart `23:00` / `06:00`) |
+| `WEATHER_CITY` | Asosiy shahar (standart `Toshkent`) |
+| `WEATHER_ENABLED` | `0`/`false` bo'lsa ob-havo o'chiriladi |
+| `SST_SCHEDULE_URL` | SST jadval manbasi (standart yuqoridagi raw URL) |
 | `RENDER_API_KEY` | Render API kaliti — yangi obunachilarni `DIGEST_CHAT_IDS` ga avtomatik yozish uchun |
 | `RENDER_SERVICE_ID` | Render xizmat ID'si (avtomatik sinxronlash uchun) |
 | `GH_STATE_TOKEN` | GitHub tokeni — holatni xususiy repo'ga saqlash uchun |
@@ -25,20 +70,9 @@ tarjimon, ob-havo, o'yin va boshqalar.
 
 - Foydalanuvchi parol bilan kirganda avtomatik obunachi bo'ladi va bot uning chat ID'sini
   Render env'dagi `DIGEST_CHAT_IDS` ga o'zi yozib qo'yadi (qayta deploy/restartdan keyin ham saqlanadi).
-- Vazifalar, eslatmalar, obunachilar va yuborilgan xabarlar tarixi `GH_STATE_TOKEN` orqali
-  GitHub'dagi xususiy repo'ga saqlanadi va bot ishga tushganda o'sha yerdan tiklanadi.
+- Vazifalar, yozuvlar, eslatmalar, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
+  orqali GitHub'dagi xususiy repo'ga saqlanadi va bot ishga tushganda o'sha yerdan tiklanadi.
   Tokenlar berilmasa, ma'lumotlar faqat lokal `bot-data.json` faylida saqlanadi.
-
-## Ertalabki xabar (digest)
-
-Har kuni Toshkent vaqti bilan **05:00** va **07:00** da obunachilarga quyidagilar yuboriladi:
-
-- Toshkent shahri ob-havosi: hozirgi harorat, kunduzi/kechasi harorati, yomg'ir va qor ehtimoli (foizda), namlik, shamol;
-- bugungi eslatmalar (vaqti bilan);
-- bajarilmagan muhim vazifalar ro'yxati.
-
-Botga parol bilan kirgan foydalanuvchi avtomatik obunachi bo'ladi. `/digest` —
-xabarni hoziroq ko'rish, `/digest off` / `/digest on` — o'chirish/yoqish.
 
 ## Lokal ishga tushirish
 
@@ -51,7 +85,7 @@ npm install
 npm run bot
 ```
 
-## Render'ga joylashtirish
+## Render'ga joylashtirish va uyqu rejimi
 
 - Runtime: Node
 - Build command: `npm install --omit=dev`
@@ -59,6 +93,22 @@ npm run bot
 - Health check path: `/`
 - Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `QWEN_API_KEY` (ixtiyoriy)
 
-Render bepul plani 15 daqiqa harakatsizlikdan keyin uxlab qoladi — bot doim
-uyg'oq turishi uchun service URL manzilini tashqi cron (masalan, cron-job.org)
-orqali har 5–10 daqiqada tekshirib turing.
+Render bepul plani 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Uyqu rejimi uchun
+tashqi ping faqat **06:00–22:55 (Toshkent)** oralig'ida yuboriladi:
+
+- GitHub Actions: `.github/workflows/keep-alive.yml` — `*/5 1-17 * * *` (UTC) = 06:00–22:55 Toshkent.
+- cron-job.org kabi tashqi xizmat ham xuddi shu oraliqda (06:00–22:55 Toshkent) ishlashi kerak.
+  Tunda ping yuborilsa, bot uxlamaydi va 23:00 hisobotdan keyin ham server sarflanadi.
+- 22:55 dagi oxirgi ping Render'ni 23:10 gacha uyg'oq ushlaydi — 23:00 kunlik hisobot yetib boradi.
+- Tonggi 06:00 dagi ping botni uyg'otadi, 06:30 da ertalabki xabar yuboriladi.
+
+## Buyruqlar
+
+- AI: `/ai <savol>`, `/cancel`
+- Jadval: `/bugun`, `/ertaga`
+- Vaqt/ob-havo: `/time`, `/weather [shahar]`, `/quote`
+- Vazifalar: `/todo [matn]`, `/done N`, `/del N`
+- Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
+- Eslatmalar: `/reminder [matn]`, `/reminders`
+- Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)
+- Boshqa: `/calc`, `/translate`, `/random`, `/password`, `/game`, `/stats`, `/logout`, `/help`

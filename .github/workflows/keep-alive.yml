@@ -2,8 +2,9 @@ name: Keep alive
 
 on:
   schedule:
-    # Har 10 daqiqada Render'ga so'rov yuborib, bepul xizmatning uxlab qolishini oldini oladi
-    - cron: '*/10 * * * *'
+    # Toshkent (UTC+5) bo'yicha 06:00–22:55 oralig'ida har 5 daqiqada Render'ni uyg'oq
+    # ushlab turadi. 23:00–06:00 uyqu rejimida ping yuborilmaydi (server tejaladi).
+    - cron: '*/5 1-17 * * *'
   workflow_dispatch:
 
 jobs:
