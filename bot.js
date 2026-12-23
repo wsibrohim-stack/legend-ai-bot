@@ -783,12 +783,13 @@ async function callFallbackAI(messages) {
   return null;
 }
 
-async function callAI(messages) {
+async function callAI(messages, fallbackMessages = messages) {
   if (QWEN_API_KEY) {
     const qwen = await callQwen(messages);
     if (qwen) return qwen;
   }
-  return callFallbackAI(messages);
+  // Qwen ishlamay qolsa ham shaxsiy ma'lumotsiz xabarlar zaxira AI ga yuboriladi.
+  return callFallbackAI(fallbackMessages);
 }
 
 export function assistantContextLines(chatId) {
@@ -823,7 +824,7 @@ export function assistantContextLines(chatId) {
  * AI uchun tizim prompti. SST jadvali faqat savol jadvalga aloqador bo'lsa
  * (ertaga/bugun/indin, hafta kuni, «dars», «jadval», «hafta» ...) qo'shiladi.
  */
-export function buildSystemPrompt(chatId, question, schedule) {
+export function buildSystemPrompt(chatId, question, schedule, includePersonal = true) {
   const now = sst.tashkentNow();
   const lines = [
     SYSTEM_PROMPT,
@@ -848,7 +849,7 @@ export function buildSystemPrompt(chatId, question, schedule) {
   }
 
   // Shaxsiy ma'lumotlar faqat Qwen'ga yuboriladi; zaxira AI xizmatiga (pollinations.ai) hech qachon ketmaydi.
-  if (QWEN_API_KEY) {
+  if (includePersonal && QWEN_API_KEY) {
     const ctx = assistantContextLines(chatId);
     if (ctx.length) {
       lines.push('');
@@ -874,7 +875,13 @@ async function getAIResponse(chatId, text) {
     ...aiHistory[chatId].slice(-12),
     { role: 'user', content: text },
   ];
-  const reply = await callAI(messages);
+  // Qwen ishlamay zaxira AI ga o'tsa, shaxsiy ma'lumotlar yuborilmaydi.
+  const safeMessages = [
+    { role: 'system', content: buildSystemPrompt(chatId, text, schedule, false) },
+    ...aiHistory[chatId].slice(-12),
+    { role: 'user', content: text },
+  ];
+  const reply = await callAI(messages, safeMessages);
   if (!reply) return null;
 
   aiHistory[chatId].push(
