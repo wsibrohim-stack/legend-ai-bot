@@ -53,8 +53,17 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 
 ## Kirish va xavfsizlik
 
-- `BOT_PASSWORD` muhit o'zgaruvchisidan olinadi (standart parol yo'q). Render'da
-  alohida, uzun tasodifiy parol qo'ying.
+- `BOT_PASSWORD` muhit o'zgaruvchisidan boshlang'ich parol olinadi (standart parol yo'q).
+  Render/Railway'da alohida, uzun tasodifiy parol qo'ying.
+- Tizimga kirgandan keyin maxsus yashirin so'z yozilsa «Yashirin sozlamalar» oynasi ochiladi
+  (menyuda va `/help`da ko'rinmaydi). U orqali botga kirish parolini o'zgartirish mumkin:
+  yangi parol ikki marta kiritiladi, xabarlar chatdan o'chiriladi.
+- Bot orqali o'zgartirilgan parol ochiq saqlanmaydi — holatda faqat `scrypt` hash va tuz
+  yoziladi. U `BOT_PASSWORD` env parolidan ustun ishlaydi.
+- Parolni tiklash: Railway/Render'dagi `BOT_PASSWORD` env qiymatini o'zgartirib qayta
+  deploy qilsangiz, bot env parolini qabul qiladi va eski hash bekor bo'ladi.
+- Parol almashtirilsa, boshqa foydalanuvchilarning sessiyalari bekor qilinadi; joriy sessiya
+  davom etadi.
 - `OWNER_CHAT_ID` berilsa, bot faqat shu Telegram ID egasiga xizmat qiladi (boshqa
   foydalanuvchilar kira olmaydi, ularga eslatma/hisobot ham yuborilmaydi).
 - Kirish 24 soat davom etadi va deploy/restartdan keyin ham saqlanib qoladi; parol
@@ -108,7 +117,7 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | Nomi | Tavsif |
 | --- | --- |
 | `BOT_TOKEN` | Telegram bot tokeni (majburiy) |
-| `BOT_PASSWORD` | Botga kirish paroli (majburiy) |
+| `BOT_PASSWORD` | Botga kirish paroli (majburiy). Bot ichidagi yashirin sozlamalar orqali o'zgartirilsa, hash saqlanadi; env qiymati o'zgartirilsa tiklash uchun ishlatiladi |
 | `OWNER_CHAT_ID` | Bot faqat shu Telegram ID'ga xizmat qiladi |
 | `VAULT_KEY` | Parollar seyfini shifrlash kaliti (uzun tasodifiy matn; yo'qotilsa, parollar ochilmaydi) |
 | `OPENAI_API_KEY` | OpenAI (GPT) API kaliti (`sk-...`). Berilsa, AI birinchi navbatda GPT orqali ishlaydi. ChatGPT Plus akkaunti API kalit bermaydi — platform.openai.com dan olinadi |

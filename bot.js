@@ -64,7 +64,9 @@ loadDotEnv(path.join(__dirname, '.env'));
 // Sozlamalar
 // ---------------------------------------------------------------------------
 const TOKEN = (process.env.BOT_TOKEN || '').trim();
-const BOT_PASSWORD = (process.env.BOT_PASSWORD || '').trim();
+const ENV_BOT_PASSWORD = (process.env.BOT_PASSWORD || '').trim();
+// Yashirin admin sozlamalari: tizimga kirgandan keyin shu so'z yozilsa panel ochiladi
+const ADMIN_SETTINGS_TRIGGER = 'admin917';
 // Berilsa, bot faqat shu Telegram ID egasiga xizmat qiladi
 const OWNER_CHAT_ID = (process.env.OWNER_CHAT_ID || '').trim();
 const isAllowed = (chatId) => !OWNER_CHAT_ID || String(chatId) === OWNER_CHAT_ID;
@@ -167,6 +169,14 @@ const gameSessions = {};
 const aiHistory = {};
 // Ertalabki xabar (digest) obunachilari: { [chatId]: { name, enabled, addedAt } }
 const subscribers = {};
+// Bot orqali o'zgartirilgan kirish paroli (scrypt hash; ochiq parol saqlanmaydi).
+// Env BOT_PASSWORD o'zgarsa, u ustunlik qiladi — bu parolni tiklash yo'lini beradi.
+const authSettings = {
+  passwordSalt: '',
+  passwordHash: '',
+  envTag: '',
+  passwordUpdatedAt: null,
+};
 // Eski versiyadan qolgan yuborilgan xabarlar tarixi (moslik uchun saqlanadi)
 const digestLog = {};
 // Rejalashtirilgan xabarlar oxirgi marta qaysi kuni yuborilgani:
@@ -243,7 +253,9 @@ function personalText(chatId) {
 
 function collectState() {
   const personal = db.prepare('SELECT chat_id, name, value FROM personal ORDER BY rowid').all();
-  return { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, personal };
+  const state = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, personal };
+  if (authSettings.passwordHash) state.authSettings = { ...authSettings };
+  return state;
 }
 
 function applyState(raw) {
@@ -271,6 +283,16 @@ function applyState(raw) {
     for (const [kind, day] of Object.entries(last)) {
       if (typeof day === 'string') scheduledLast[kind] = day;
     }
+  }
+  const savedAuth = raw && raw.authSettings;
+  if (savedAuth && typeof savedAuth === 'object') {
+    authSettings.passwordSalt =
+      typeof savedAuth.passwordSalt === 'string' ? savedAuth.passwordSalt : '';
+    authSettings.passwordHash =
+      typeof savedAuth.passwordHash === 'string' ? savedAuth.passwordHash : '';
+    authSettings.envTag = typeof savedAuth.envTag === 'string' ? savedAuth.envTag : '';
+    authSettings.passwordUpdatedAt =
+      typeof savedAuth.passwordUpdatedAt === 'string' ? savedAuth.passwordUpdatedAt : null;
   }
 }
 
@@ -397,8 +419,9 @@ export async function loadState() {
     }
   }
   if (raw) applyState(raw);
+  const authChanged = normalizeAuthSettings();
   seedSubscribersFromEnv();
-  if (encryptOldPasswords()) await saveStateNow();
+  if (authChanged || encryptOldPasswords()) await saveStateNow();
   console.log('💾 Saqlangan ma\'lumotlar yuklandi');
 }
 
@@ -510,6 +533,9 @@ function getUser(chatId) {
       waitingForVaultName: false,
       waitingForVaultValue: false,
       pendingVaultName: null,
+      waitingForAdminPassword: false,
+      waitingForAdminConfirm: false,
+      pendingAdminPassword: null,
     };
   }
   return users[key];
@@ -531,9 +557,176 @@ function isAuthenticated(chatId) {
   return true;
 }
 
-// Parol almashtirilsa, eski sessiyalar bekor bo'ladi
+// Kirish paroli: bot orqali o'zgartirilgan bo'lsa scrypt hash tekshiriladi,
+// aks holda env BOT_PASSWORD ishlatiladi. Parol almashtirilsa, authTag o'zgaradi.
+const PASSWORD_HASH_BYTES = 32;
+const PASSWORD_MIN_LENGTH = 6;
+const PASSWORD_MAX_LENGTH = 128;
+
+function envPasswordTag() {
+  if (!ENV_BOT_PASSWORD) return '';
+  return crypto.createHash('sha256').update(`legend-env:${ENV_BOT_PASSWORD}`).digest('hex');
+}
+
+function storedPasswordValid() {
+  return Boolean(
+    ENV_BOT_PASSWORD &&
+      /^[0-9a-f]{32}$/.test(authSettings.passwordSalt) &&
+      /^[0-9a-f]{64}$/.test(authSettings.passwordHash) &&
+      authSettings.envTag &&
+      authSettings.envTag === envPasswordTag(),
+  );
+}
+
+// Env paroli o'zgargan yoki hash buzilgan bo'lsa, env paroliga qaytamiz.
+// Bu Railway/Render'dagi BOT_PASSWORD orqali parolni tiklash imkonini beradi.
+function normalizeAuthSettings() {
+  if (!authSettings.passwordHash && !authSettings.passwordSalt) return false;
+  if (storedPasswordValid()) return false;
+  authSettings.passwordSalt = '';
+  authSettings.passwordHash = '';
+  authSettings.envTag = '';
+  authSettings.passwordUpdatedAt = null;
+  return true;
+}
+
+function hashLoginPassword(password, saltHex) {
+  return crypto
+    .scryptSync(String(password), Buffer.from(saltHex, 'hex'), PASSWORD_HASH_BYTES)
+    .toString('hex');
+}
+
+export function checkLoginPassword(password) {
+  const value = typeof password === 'string' ? password : '';
+  if (!value) return false;
+  if (storedPasswordValid()) {
+    const computed = Buffer.from(hashLoginPassword(value, authSettings.passwordSalt), 'hex');
+    const stored = Buffer.from(authSettings.passwordHash, 'hex');
+    return computed.length === stored.length && crypto.timingSafeEqual(computed, stored);
+  }
+  if (!ENV_BOT_PASSWORD) return false;
+  const a = crypto.createHash('sha256').update(value).digest();
+  const b = crypto.createHash('sha256').update(ENV_BOT_PASSWORD).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function validateNewLoginPassword(password) {
+  const value = typeof password === 'string' ? password.trim() : '';
+  if (!value) return "Parol bo'sh bo'lishi mumkin emas.";
+  if (value.length < PASSWORD_MIN_LENGTH) {
+    return `Parol kamida ${PASSWORD_MIN_LENGTH} belgidan iborat bo'lishi kerak.`;
+  }
+  if (value.length > PASSWORD_MAX_LENGTH) {
+    return `Parol ${PASSWORD_MAX_LENGTH} belgidan oshmasligi kerak.`;
+  }
+  if (/\s/.test(value)) return "Parolda bo'sh joy bo'lmasligi kerak.";
+  if (isAdminSettingsTrigger(value)) return "Bu so'z tizim tomonidan band qilingan. Boshqa parol tanlang.";
+  return '';
+}
+
+export function applyLoginPasswordChange(password) {
+  const value = typeof password === 'string' ? password.trim() : '';
+  const error = validateNewLoginPassword(value);
+  if (error) return { ok: false, error };
+  if (!ENV_BOT_PASSWORD) {
+    return {
+      ok: false,
+      error: "BOT_PASSWORD muhit o'zgaruvchisi sozlanmagan; parolni o'zgartirib bo'lmaydi.",
+    };
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  authSettings.passwordSalt = salt;
+  authSettings.passwordHash = hashLoginPassword(value, salt);
+  authSettings.envTag = envPasswordTag();
+  authSettings.passwordUpdatedAt = new Date().toISOString();
+  return { ok: true };
+}
+
+export function isAdminSettingsTrigger(text) {
+  return String(text ?? '').trim().toLowerCase() === ADMIN_SETTINGS_TRIGGER;
+}
+
+export function buildAdminSettingsView() {
+  let updated = '';
+  if (authSettings.passwordUpdatedAt) {
+    try {
+      const d = new Date(authSettings.passwordUpdatedAt);
+      if (!Number.isNaN(d.getTime())) {
+        updated =
+          '\n🕓 Oxirgi o\'zgarish: ' +
+          new Intl.DateTimeFormat('uz-UZ', {
+            timeZone: 'Asia/Tashkent',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          }).format(d);
+      }
+    } catch {
+      // sana ko'rsatilmasa ham panel ishlaydi
+    }
+  }
+  return {
+    text: [
+      '⚙️ <b>YASHIRIN SOZLAMALAR</b>',
+      '',
+      "<blockquote>🔐 Bu bo'lim faqat bot egasi uchun.\n\n🔑 <b>Kirish paroli</b> — /start orqali botga kirishda ishlatiladigan parol." +
+        updated +
+        '</blockquote>',
+    ].join('\n'),
+    keyboard: [
+      [{ text: "🔑 Kirish parolini o'zgartirish", callback_data: 'admin:pass' }],
+      [{ text: '✖️ Yopish', callback_data: 'admin:close' }],
+    ],
+  };
+}
+
+export function buildAdminPasswordPromptView() {
+  return {
+    text: [
+      '🔑 <b>KIRISH PAROLINI O\'ZGARTIRISH</b>',
+      '',
+      "<blockquote>Yangi parolni yozing:\n• kamida 6 belgi\n• 128 belgidan oshmasin\n• bo'sh joysiz\n\n<i>Xavfsizlik uchun parol xabari o'chiriladi.</i></blockquote>",
+    ].join('\n'),
+    keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'admin:menu' }]],
+  };
+}
+
 function authTag(chatId) {
-  return crypto.createHmac('sha256', BOT_PASSWORD).update(String(chatId)).digest('hex').slice(0, 16);
+  const key = storedPasswordValid() ? `stored:${authSettings.passwordHash}` : ENV_BOT_PASSWORD;
+  return crypto.createHmac('sha256', key).update(String(chatId)).digest('hex').slice(0, 16);
+}
+
+// Parol o'zgartirilgach boshqa sessiyalarni bekor qilamiz; joriy sessiya davom etadi.
+function rotateSessionsAfterPasswordChange(keepChatId) {
+  const keep = String(keepChatId);
+  for (const [id, u] of Object.entries(users)) {
+    if (String(id) === keep) continue;
+    u.authenticated = false;
+    u.sessionStart = null;
+    resetWaitingStates(u);
+  }
+  for (const [id, sub] of Object.entries(subscribers)) {
+    if (!sub || String(id) === keep) continue;
+    delete sub.authAt;
+    delete sub.authTag;
+  }
+  const keepUser = users[keep];
+  const keepSub = subscribers[keep];
+  if (keepUser?.authenticated && keepSub) {
+    keepSub.authAt = keepUser.sessionStart || Date.now();
+    keepSub.authTag = authTag(keep);
+  }
+}
+
+async function deleteUserMessage(chatId, messageId) {
+  if (!messageId) return;
+  try {
+    await bot.deleteMessage(chatId, messageId);
+  } catch {
+    // Xabar eskirgan yoki o'chirishga ruxsat bo'lmasa ham davom etamiz
+  }
 }
 
 function resetWaitingStates(user) {
@@ -550,6 +743,9 @@ function resetWaitingStates(user) {
   user.waitingForVaultName = false;
   user.waitingForVaultValue = false;
   user.pendingVaultName = null;
+  user.waitingForAdminPassword = false;
+  user.waitingForAdminConfirm = false;
+  user.pendingAdminPassword = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -2055,7 +2251,7 @@ Bu botga kirish uchun parol kerak.
 
       // Parol kiritish rejimi
       if (user.waitingForPassword && !isCommand) {
-        if (text === BOT_PASSWORD && isAllowed(chatId)) {
+        if (checkLoginPassword(text) && isAllowed(chatId)) {
           user.authenticated = true;
           user.sessionStart = Date.now();
           user.waitingForPassword = false;
@@ -2113,6 +2309,86 @@ Qayta urinish uchun /start yuboring.
       // Autentifikatsiya tekshiruvi
       if (!isAuthenticated(chatId)) {
         await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+        return;
+      }
+
+      // Yashirin admin sozlamalari: faqat tizimga kirgan foydalanuvchi uchun
+      if (isAdminSettingsTrigger(text)) {
+        resetWaitingStates(user);
+        await deleteUserMessage(chatId, msg.message_id);
+        const view = buildAdminSettingsView();
+        await sendMessage(chatId, view.text, {
+          reply_markup: { inline_keyboard: view.keyboard },
+        });
+        return;
+      }
+
+      // Admin: yangi kirish parolini kiritish
+      if (user.waitingForAdminPassword) {
+        await deleteUserMessage(chatId, msg.message_id);
+        const error = validateNewLoginPassword(text);
+        if (error) {
+          const view = buildAdminPasswordPromptView();
+          await sendMessage(
+            chatId,
+            `⚠️ ${escapeHtml(error)}\n\n${view.text}`,
+            { reply_markup: { inline_keyboard: view.keyboard } },
+          );
+          return;
+        }
+        user.waitingForAdminPassword = false;
+        user.pendingAdminPassword = text.trim();
+        user.waitingForAdminConfirm = true;
+        await sendMessage(
+          chatId,
+          "🔐 <b>TASDIQLASH</b>\n\n<blockquote>Yangi parolni yana bir marta kiriting:\n<i>Xavfsizlik uchun xabar o'chiriladi.</i></blockquote>",
+          {
+            reply_markup: {
+              inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'admin:menu' }]],
+            },
+          },
+        );
+        return;
+      }
+
+      // Admin: yangi parolni tasdiqlash
+      if (user.waitingForAdminConfirm) {
+        const pending = user.pendingAdminPassword;
+        user.waitingForAdminConfirm = false;
+        user.pendingAdminPassword = null;
+        await deleteUserMessage(chatId, msg.message_id);
+        if (!pending || text.trim() !== pending) {
+          const view = buildAdminSettingsView();
+          await sendMessage(
+            chatId,
+            "❌ <b>Parollar mos kelmadi.</b>\n\nParol o'zgartirilmadi. Qaytadan urinib ko'ring.",
+            { reply_markup: { inline_keyboard: view.keyboard } },
+          );
+          return;
+        }
+        const result = applyLoginPasswordChange(pending);
+        if (!result.ok) {
+          const view = buildAdminSettingsView();
+          await sendMessage(chatId, `⚠️ ${escapeHtml(result.error)}`, {
+            reply_markup: { inline_keyboard: view.keyboard },
+          });
+          return;
+        }
+        resetWaitingStates(user);
+        rotateSessionsAfterPasswordChange(chatId);
+        await saveStateNow();
+        await sendMessage(
+          chatId,
+          "✅ <b>Kirish paroli muvaffaqiyatli o'zgartirildi!</b>\n\n<blockquote>🔐 Yangi parol saqlandi va faqat sizga ma'lum.\nKeyingi /start kirishda yangi parol ishlatiladi.</blockquote>",
+          {
+            reply_markup: {
+              inline_keyboard: [
+                [{ text: '⚙️ Sozlamalarga qaytish', callback_data: 'admin:menu' }],
+                [{ text: '✖️ Yopish', callback_data: 'admin:close' }],
+              ],
+            },
+          },
+        );
         return;
       }
 
@@ -2358,6 +2634,49 @@ Yangi o'yin uchun /game yuboring.
         return;
       }
       const user = getUser(chatId);
+
+      if (data.startsWith('admin:')) {
+        const [, action] = data.split(':');
+        if (action === 'menu') {
+          resetWaitingStates(user);
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, buildAdminSettingsView());
+          return;
+        }
+        if (action === 'pass') {
+          resetWaitingStates(user);
+          user.waitingForAdminPassword = true;
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, buildAdminPasswordPromptView());
+          return;
+        }
+        if (action === 'close') {
+          resetWaitingStates(user);
+          await safeAnswerCallback(query, 'Yopildi');
+          const messageId = query?.message?.message_id;
+          if (messageId) {
+            try {
+              await bot.deleteMessage(chatId, messageId);
+              return;
+            } catch {
+              // Xabarni o'chirib bo'lmasa, klaviatura olib tashlanadi
+            }
+            try {
+              await bot.editMessageText('🔒 <b>Sozlamalar yopildi.</b>', {
+                chat_id: chatId,
+                message_id: messageId,
+                parse_mode: 'HTML',
+                reply_markup: { inline_keyboard: [] },
+              });
+            } catch {
+              // Eski xabar tahrirlanmasa ham bo'ldi
+            }
+          }
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
 
       if (data.startsWith('todo:')) {
         const [, action, arg1, arg2] = data.split(':');
@@ -3593,7 +3912,7 @@ async function main() {
 
   await registerBotCommands();
 
-  console.log(BOT_PASSWORD ? '🔐 Parol himoyasi faol' : "⚠️ BOT_PASSWORD yo'q: hech kim kira olmaydi");
+  console.log(ENV_BOT_PASSWORD ? '🔐 Parol himoyasi faol' : "⚠️ BOT_PASSWORD yo'q: hech kim kira olmaydi");
   if (!VAULT_KEY) console.log("⚠️ VAULT_KEY yo'q: seyfga yangi parol saqlanmaydi");
   console.log(
     OPENAI_API_KEY
