@@ -36,18 +36,27 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vaqt», «vaz
 - Parollar holat faylida (`GH_STATE_TOKEN` orqali xususiy repo'da yoki lokal
   `bot-data.json`da) saqlanadi — repo albatta **xususiy** bo'lishi kerak.
 
-## Kunlik rejim (Toshkent, UTC+5)
+## Kunlik rejim (Toshkent, UTC+5) — bot 24/7 ishlaydi
 
 | Vaqt | Voqea |
 | --- | --- |
+| **Har daqiqada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). |
 | **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar. Kechikish oynasi: 06:30–10:30. |
-| **23:00** | 🌙 To'liq kunlik hisobot: ob-havo (ertangi kun bilan), bugungi darslar va holati, eslatmalar, vazifalar (bugun bajarilganlari bilan), yozuvlar, ertangi darslar, jadval sinxron holati, uyqu rejimi. Kechikish oynasi: 23:00–23:50. |
-| **23:00–06:00** | 😴 Uyqu rejimi — tashqi ping yuborilmaydi, Render bepul serveri uxlaydi. |
+| **23:00** | 🌙 To'liq kunlik hisobot: ob-havo (ertangi kun bilan), bugungi darslar va holati, eslatmalar, vazifalar (bugun bajarilganlari bilan), yozuvlar, ertangi darslar, jadval sinxron holati, 24/7 rejim. Kechikish oynasi: 23:00–23:50. |
 
-Har bir chatga xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
+Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
 
 - `/digest` — ertalabki xabarni hoziroq ko'rish; `/digest on` / `/digest off` — obuna.
 - `/hisobot` (yoki `/report`) — kunlik hisobotni hoziroq ko'rish; `/hisobot on` / `/hisobot off` — obuna.
+
+## ⏰ Eslatmalar
+
+- `/reminder matn` → vaqtni kiriting (`14:30`, `1430` yoki `14.30`) — har kuni shu vaqtda eslatma keladi.
+- `/reminders` — barcha eslatmalar ro'yxati; har birida **🧪 sinash** va **🗑 o'chirish** tugmalari bor.
+- Yaratilgandan keyin tasdiq xabarida ham **🧪 Hozir sinash** va **🗑 O'chirish** tugmalari chiqadi.
+- Eslatma yuborilganda «✅ Qabul qildim» tugmasi bilan chiroyli xabar keladi.
+- Eslatma matni va vaqti tekshiriladi; mavjud eslatmalar `lastFired` orqali kuniga bir marta yuboriladi (takror yuborilmaydi).
+- Kechikish oynasi (standart 60 daqiqa): bot vaqtincha o'chib qolgan bo'lsa ham, eslatma o'tkazib yuborilmaydi. Yarim tundan keyingi kechikish ham to'g'ri hisoblanadi (masalan, 23:55 eslatmasi 00:10 da yuborilishi mumkin).
 
 ## Dars jadvali (SST-101)
 
@@ -76,7 +85,7 @@ Har bir chatga xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlan
 | `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
 | `FULL_REPORT_TIME` | Kunlik hisobot vaqti (standart `23:00`) |
-| `NIGHT_FROM` / `MORNING_FROM` | Uyqu rejimi chegaralari (standart `23:00` / `06:00`) |
+| `REMINDER_CATCHUP_MINUTES` | Eslatma kechikish oynasi, daqiqada (standart `60`, maks. `240`) |
 | `WEATHER_CITY` | Asosiy shahar (standart `Toshkent`) |
 | `WEATHER_ENABLED` | `0`/`false` bo'lsa ob-havo o'chiriladi |
 | `SST_SCHEDULE_URL` | SST jadval manbasi (standart yuqoridagi raw URL) |
@@ -106,7 +115,7 @@ npm install
 npm run bot
 ```
 
-## Render'ga joylashtirish va uyqu rejimi
+## Render'ga joylashtirish — 24/7 rejim
 
 - Runtime: Node
 - Build command: `npm install --omit=dev`
@@ -114,14 +123,17 @@ npm run bot
 - Health check path: `/`
 - Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `QWEN_API_KEY` (ixtiyoriy)
 
-Render bepul plani 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Uyqu rejimi uchun
-tashqi ping faqat **06:00–22:55 (Toshkent)** oralig'ida yuboriladi:
+Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot **24/7** ishlashi uchun
+tashqi ping kecha-yu kunduz har 5 daqiqada yuboriladi:
 
-- GitHub Actions: `.github/workflows/keep-alive.yml` — `*/5 1-17 * * *` (UTC) = 06:00–22:55 Toshkent.
-- cron-job.org kabi tashqi xizmat ham xuddi shu oraliqda (06:00–22:55 Toshkent) ishlashi kerak.
-  Tunda ping yuborilsa, bot uxlamaydi va 23:00 hisobotdan keyin ham server sarflanadi.
-- 22:55 dagi oxirgi ping Render'ni 23:10 gacha uyg'oq ushlaydi — 23:00 kunlik hisobot yetib boradi.
-- Tonggi 06:00 dagi ping botni uyg'otadi, 06:30 da ertalabki xabar yuboriladi.
+- GitHub Actions: `.github/workflows/keep-alive.yml` — `*/5 * * * *` (UTC), ya'ni har 5 daqiqada.
+- cron-job.org kabi tashqi xizmat ham **24/7, har 5 daqiqada** `https://legend-ai-bot.onrender.com/`
+  manzilini ping qilishi kerak (eski tunda to'xtaydigan jadval bo'lsa, uni 24/7 ga o'zgartiring).
+- Eslatmalar tunda ham ishlaydi: bot uxlamagani uchun 23:00–06:00 oralig'idagi eslatmalar ham
+  o'z vaqtida yetib boradi.
+- ⚠️ Render bepul planda oyiga **750 soat** beriladi. Bitta xizmat 24/7 ishlaganda ~730–744 soat
+  sarflaydi — shu sababli boshqa bepul xizmatlar (masalan, alohida jadval boti) uzoq vaqt uyg'oq
+  turmasligi kerak, aks holda oylik limit tugab, xizmatlar to'xtatilishi mumkin.
 
 ## Buyruqlar
 

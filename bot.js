@@ -77,14 +77,16 @@ const FALLBACK_AI_MODEL = process.env.FALLBACK_AI_MODEL || 'openai-fast';
 const DATA_FILE = path.join(__dirname, 'bot-data.json');
 
 // ---------------------------------------------------------------------------
-// Rejalashtirilgan xabarlar va uyqu rejimi (Toshkent vaqti)
+// Rejalashtirilgan xabarlar (Toshkent vaqti) — bot 24/7 rejimida ishlaydi
 // ---------------------------------------------------------------------------
 const MORNING_TIME = (process.env.MORNING_TIME || '06:30').trim();
 const FULL_REPORT_TIME = (process.env.FULL_REPORT_TIME || '23:00').trim();
 const MORNING_CATCHUP_MINUTES = 240; // 06:30–10:30 gacha kechikkan xabar yuboriladi
 const REPORT_CATCHUP_MINUTES = 50; // 23:00–23:50 gacha
-const NIGHT_FROM = (process.env.NIGHT_FROM || '23:00').trim();
-const MORNING_FROM = (process.env.MORNING_FROM || '06:00').trim();
+const REMINDER_CATCHUP_MINUTES = Math.max(
+  0,
+  Math.min(240, Number(process.env.REMINDER_CATCHUP_MINUTES || 60) || 60),
+); // Eslatma o'tkazib yuborilsa shu daqiqagacha kechikib yuboriladi
 const WEATHER_CITY = (process.env.WEATHER_CITY || 'Toshkent').trim() || 'Toshkent';
 const WEATHER_ENABLED = !['0', 'false', 'off', 'no'].includes(
   String(process.env.WEATHER_ENABLED ?? '1').trim().toLowerCase(),
@@ -595,7 +597,8 @@ async function safeAnswerCallback(query, text = '', showAlert = false) {
 async function editOrSendCallback(chatId, query, view) {
   if (!view) return null;
   const opts = { parse_mode: 'HTML' };
-  if (view.keyboard) opts.reply_markup = { inline_keyboard: view.keyboard };
+  const hasKeyboard = Array.isArray(view.keyboard) && view.keyboard.length > 0;
+  if (hasKeyboard) opts.reply_markup = { inline_keyboard: view.keyboard };
   const msg = query?.message;
   if (msg && msg.message_id) {
     try {
@@ -611,7 +614,7 @@ async function editOrSendCallback(chatId, query, view) {
       if (desc.includes('message is not modified')) return null;
     }
   }
-  return sendMessage(chatId, view.text, view.keyboard ? { reply_markup: { inline_keyboard: view.keyboard } } : {});
+  return sendMessage(chatId, view.text, hasKeyboard ? { reply_markup: { inline_keyboard: view.keyboard } } : {});
 }
 
 // ---------------------------------------------------------------------------
@@ -1244,13 +1247,13 @@ export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined
     lines.push("✅ <i>Dars yo'q</i>");
   }
 
-  // ── Footer: iqtibos, uyqu rejimi, jadval holati ──────────────────────────
+  // ── Footer: iqtibos, 24/7 rejim, jadval holati ───────────────────────────
   const q = randomQuote();
   lines.push('');
   lines.push(sep);
   lines.push(`💭 <blockquote>${escapeHtml(q.text)}\n— <i>${escapeHtml(q.author)}</i></blockquote>`);
-  lines.push(`🌙 <b>Uyqu rejimi:</b> ${NIGHT_FROM}–${MORNING_FROM}`);
-  lines.push(`🌅 Ertalab <b>${MORNING_LABEL}</b> da yangi xabar bilan uyg'onaman.`);
+  lines.push("🤖 <b>Rejim:</b> 24/7 uzluksiz ishlayman — tunda ham eslatmalar o'z vaqtida keladi.");
+  lines.push(`🌅 Ertalab <b>${MORNING_LABEL}</b> da yangi xabar bilan salomlashaman.`);
   const meta = sched?.meta || {};
   if (meta.updated_at) {
     const updated = String(meta.updated_at).replace('T', ' ').slice(0, 16);
@@ -1292,7 +1295,7 @@ Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-h
 
 🌅 <b>Har kuni ${MORNING_LABEL} da</b> — ertalabki xabar: ob-havo, bugungi darslar, eslatmalar va vazifalar.
 📊 <b>Har kuni ${REPORT_LABEL} da</b> — to'liq kunlik hisobot.
-🌙 <b>${NIGHT_FROM}–${MORNING_FROM}</b> — uyqu rejimi (server soatlarini tejash).
+⏰ <b>Eslatmalar</b> — har kuni belgilangan vaqtda, 24/7 rejimida uzluksiz yuboriladi.
 
 💡 <b>Bugungi iqtibos:</b>
 "${escapeHtml(q.text)}"
@@ -1762,13 +1765,14 @@ export function buildHelpText() {
     '',
     '📝 <b>YOZUVLAR VA ESLATMALAR</b>',
     '• <code>/note [matn]</code> · <code>/notes</code> · <code>/delnote N</code>',
-    '• <code>/reminder [matn]</code> · <code>/reminders</code>',
+    '• <code>/reminder [matn]</code> — eslatma qo\'yish · <code>/reminders</code> — ro\'yxat',
+    '• Eslatma vaqti kelganda darhol yuboriladi; bot o\'chib qolsa <b>60 daqiqagacha</b> kechikib bo\'lsa ham yetib boradi',
     '',
     '⏰ <b>AVTOMATIK XABARLAR</b>',
     `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
     `📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
     '• <code>/digest on | off</code> · <code>/hisobot on | off</code>',
-    `🌙 Uyqu rejimi: <b>${NIGHT_FROM}–${MORNING_FROM}</b> — tunda yozilgan xabarlar ertalab javob oladi`,
+    '🤖 Bot <b>24/7</b> rejimida ishlaydi — eslatmalar har doim o\'z vaqtida keladi',
     '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
@@ -2070,38 +2074,18 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
 
       // Eslatma vaqti kiritish rejimi
       if (user.waitingForReminderTime) {
-        const timeMatch = text.match(/^(\d{1,2}):(\d{2})$/);
-        const hours = timeMatch ? Number(timeMatch[1]) : NaN;
-        const minutes = timeMatch ? Number(timeMatch[2]) : NaN;
-        if (timeMatch && hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
-          if (!reminders[chatId]) reminders[chatId] = [];
-          const reminderText = user.pendingReminder || 'Eslatma';
-          const time = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-          reminders[chatId].push({
-            text: reminderText,
-            time,
-            id: Date.now(),
-            lastFired: null,
-          });
-          saveState();
+        const time = parseReminderTime(text);
+        if (time) {
+          const reminderText = (user.pendingReminder || 'Eslatma').trim().slice(0, 500) || 'Eslatma';
+          const reminder = addReminder(chatId, reminderText, time);
           user.waitingForReminderTime = false;
           user.pendingReminder = null;
-
-          await sendMessage(
-            chatId,
-            `
-✅ <b>Eslatma qo'shildi!</b>
-
-📝 ${escapeHtml(reminderText)}
-⏰ Soat: ${time}
-
-Barcha eslatmalarni ko'rish uchun /reminders yuboring.
-            `.trim(),
-          );
+          const view = reminderConfirmationView(reminder);
+          await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
         } else {
           await sendMessage(
             chatId,
-            "❌ Vaqtni to'g'ri formatda kiriting (masalan: 14:30). Bekor qilish uchun /cancel yuboring.",
+            "❌ Vaqtni to'g'ri formatda kiriting (masalan: <code>14:30</code> yoki <code>1430</code>). Bekor qilish uchun /cancel yuboring.",
           );
         }
         return;
@@ -2112,7 +2096,10 @@ Barcha eslatmalarni ko'rish uchun /reminders yuboring.
         user.pendingReminder = text;
         user.waitingForReminder = false;
         user.waitingForReminderTime = true;
-        await sendMessage(chatId, '⏰ Eslatma uchun vaqtni kiriting (masalan: 14:30):');
+        await sendMessage(
+          chatId,
+          '⏰ <b>Eslatma vaqti</b>\n\nSoatni kiriting (masalan: <code>14:30</code>):\n<i>Bekor qilish uchun /cancel</i>',
+        );
         return;
       }
 
@@ -2366,6 +2353,52 @@ Yangi o'yin uchun /game yuboring.
         return;
       }
 
+      if (data.startsWith('rem:')) {
+        const [, action, arg1] = data.split(':');
+
+        if (action === 'ack') {
+          await safeAnswerCallback(query, '✅ Qabul qilindi');
+          const msg = query?.message;
+          if (msg?.message_id) {
+            try {
+              await bot.editMessageReplyMarkup(
+                { inline_keyboard: [] },
+                { chat_id: chatId, message_id: msg.message_id },
+              );
+            } catch {
+              // xabar eskirgan bo'lishi mumkin
+            }
+          }
+          return;
+        }
+        if (action === 'test') {
+          const found = findReminder(chatId, arg1);
+          if (!found) {
+            await safeAnswerCallback(query, '⚠️ Eslatma topilmadi', true);
+            return;
+          }
+          await safeAnswerCallback(query, '🧪 Sinov yuborildi');
+          await sendMessage(
+            chatId,
+            buildReminderMessage(found.reminder, { test: true }),
+            {
+              reply_markup: {
+                inline_keyboard: [[{ text: '✅ Qabul qildim', callback_data: 'rem:ack' }]],
+              },
+            },
+          );
+          return;
+        }
+        if (action === 'del') {
+          const removed = deleteReminder(chatId, arg1);
+          await safeAnswerCallback(query, removed ? "🗑 O'chirildi" : '⚠️ Eslatma topilmadi');
+          await editOrSendCallback(chatId, query, remindersListView(chatId));
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
       await safeAnswerCallback(query);
     } catch (err) {
       console.error('Callback query xatosi:', err);
@@ -2548,10 +2581,13 @@ ${noteList}
     if (reminderText) {
       user.pendingReminder = reminderText;
       user.waitingForReminderTime = true;
-      await sendMessage(chatId, '⏰ Eslatma uchun vaqtni kiriting (masalan: 14:30):');
+      await sendMessage(
+        chatId,
+        '⏰ <b>Eslatma vaqti</b>\n\nSoatni kiriting (masalan: <code>14:30</code>):\n<i>Bekor qilish uchun /cancel</i>',
+      );
     } else {
       user.waitingForReminder = true;
-      await sendMessage(chatId, '📝 Eslatma matnini yozing:');
+      await sendMessage(chatId, '📝 <b>Eslatma matnini yozing:</b>\n\n<i>Bekor qilish uchun /cancel</i>');
     }
   });
 
@@ -2562,20 +2598,11 @@ ${noteList}
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
       return;
     }
-    if (!reminders[chatId] || reminders[chatId].length === 0) {
-      await sendMessage(chatId, "⏰ Hozircha eslatmalar yo'q. /reminder buyrug'i orqali qo'shing.");
-      return;
-    }
-    const reminderList = reminders[chatId]
-      .map((r, i) => `${i + 1}. ${escapeHtml(r.text)}\n   ⏰ Soat: ${escapeHtml(r.time)}`)
-      .join('\n\n');
-    await sendMessage(
+    const view = remindersListView(chatId);
+    await sendWithMenu(
       chatId,
-      `
-⏰ <b>Barcha eslatmalar (${reminders[chatId].length} ta):</b>
-
-${reminderList}
-      `.trim(),
+      view.text,
+      view.keyboard.length ? { reply_markup: { inline_keyboard: view.keyboard } } : {},
     );
   });
 
@@ -2920,6 +2947,223 @@ async function processScheduledMessages(now) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Eslatmalar: vaqtni tahlil qilish, kechikish oynasi va yuborish
+// ---------------------------------------------------------------------------
+export function parseReminderTime(input) {
+  const s = String(input ?? '').trim();
+  let m = /^(\d{1,2})[:.](\d{2})$/.exec(s);
+  if (!m) m = /^(\d{2})(\d{2})$/.exec(s);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+function hmStringToMinutes(value) {
+  const [h, m] = String(value || '00:00').split(':').map(Number);
+  return (h || 0) * 60 + (m || 0);
+}
+
+function previousDateString(dateStr) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
+
+function reminderCreatedInfo(reminder) {
+  if (!reminder?.created_at) return null;
+  const ts = Date.parse(reminder.created_at);
+  if (!Number.isFinite(ts)) return null;
+  const p = tashkentParts(new Date(ts));
+  return { date: p.date, minutes: hmStringToMinutes(p.time) };
+}
+
+/**
+ * Eslatma qaysi kunga tegishli ekanini aniqlaydi (bugun yoki kechagi catch-up).
+ * `created_at` bo'lsa, eslatma yaratilishidan oldingi vaqt uchun yuborilmaydi.
+ */
+export function reminderOccurrence(reminder, now, catchup = REMINDER_CATCHUP_MINUTES) {
+  if (!reminder || reminder.enabled === false) return null;
+  const time = parseReminderTime(reminder.time);
+  if (!time) return null;
+  const sched = hmStringToMinutes(time);
+  const nowMin = hmStringToMinutes(now.time);
+  const created = reminderCreatedInfo(reminder);
+  const isBeforeCreation = (occDate, occMinutes) => {
+    if (!created) return false;
+    if (created.date < occDate) return false;
+    if (created.date > occDate) return true;
+    return created.minutes > occMinutes;
+  };
+
+  // Bugungi navbat
+  if (nowMin >= sched) {
+    const late = nowMin - sched;
+    if (late <= catchup && !isBeforeCreation(now.date, sched)) {
+      return { occurrenceDate: now.date, scheduledTime: time, lateMinutes: late };
+    }
+  }
+
+  // Kechagi navbat (yarim tundan keyingi catch-up oynasi)
+  const yesterday = previousDateString(now.date);
+  const lateFromYesterday = nowMin + 1440 - sched;
+  if (lateFromYesterday >= 0 && lateFromYesterday <= catchup && !isBeforeCreation(yesterday, sched)) {
+    return { occurrenceDate: yesterday, scheduledTime: time, lateMinutes: lateFromYesterday };
+  }
+  return null;
+}
+
+/** Berilgan vaqtda yuborilishi kerak bo'lgan eslatmalar ro'yxati (sof mantiq). */
+export function dueReminders(now, source = reminders, catchup = REMINDER_CATCHUP_MINUTES) {
+  const due = [];
+  for (const [chatId, list] of Object.entries(source || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const reminder of list) {
+      if (!reminder) continue;
+      const occ = reminderOccurrence(reminder, now, catchup);
+      if (!occ) continue;
+      if (reminder.lastFired === occ.occurrenceDate) continue;
+      due.push({ chatId, reminder, ...occ });
+    }
+  }
+  return due;
+}
+
+function ensureReminderIds(list) {
+  list.forEach((r, i) => {
+    if (r && !r.id) r.id = Date.now() + i + 1;
+  });
+}
+
+function findReminder(chatId, id) {
+  const list = reminders[chatId] || [];
+  ensureReminderIds(list);
+  const index = list.findIndex((r) => r && String(r.id) === String(id));
+  if (index < 0) return null;
+  return { list, reminder: list[index], index };
+}
+
+export function addReminder(chatId, text, time) {
+  const normalized = parseReminderTime(time);
+  if (!normalized) return null;
+  if (!reminders[chatId]) reminders[chatId] = [];
+  const list = reminders[chatId];
+  ensureReminderIds(list);
+  let id = Date.now();
+  while (list.some((r) => r && String(r.id) === String(id))) id += 1;
+  const reminder = {
+    text: String(text || 'Eslatma').slice(0, 500),
+    time: normalized,
+    id,
+    lastFired: null,
+    enabled: true,
+    created_at: new Date().toISOString(),
+  };
+  list.push(reminder);
+  saveState();
+  return reminder;
+}
+
+export function deleteReminder(chatId, id) {
+  const found = findReminder(chatId, id);
+  if (!found) return null;
+  const [removed] = found.list.splice(found.index, 1);
+  saveState();
+  return removed;
+}
+
+export function buildReminderMessage(reminder, opts = {}) {
+  const lines = [];
+  if (opts.test) {
+    lines.push('🧪 <b>SINOV ESLATMADASI</b>');
+  } else {
+    lines.push('⏰ <b>ESLATMA VAQTI KELDI!</b>');
+  }
+  lines.push('┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄');
+  lines.push('');
+  lines.push(`<blockquote>📝 ${escapeHtml(reminder.text)}</blockquote>`);
+  lines.push('');
+  lines.push(`🕐 <b>${escapeHtml(reminder.time)}</b> · <i>har kuni (Toshkent)</i>`);
+  if (opts.lateMinutes > 1) {
+    lines.push(`⚠️ <i>Kechikib yuborildi (${opts.lateMinutes} daqiqa)</i>`);
+  } else if (!opts.test) {
+    lines.push('✨ <i>Vaqti keldi — unutmang!</i>');
+  }
+  return lines.join('\n');
+}
+
+function reminderConfirmationView(reminder) {
+  const text = [
+    "✅ <b>Eslatma qo'shildi!</b>",
+    '',
+    `<blockquote>📝 ${escapeHtml(reminder.text)}\n⏰ Har kuni <b>${escapeHtml(reminder.time)}</b> (Toshkent)</blockquote>`,
+    '',
+    "⏰ Eslatma o'z vaqtida sizga yuboriladi.",
+  ].join('\n');
+  const keyboard = [
+    [
+      { text: '🧪 Hozir sinash', callback_data: `rem:test:${reminder.id}` },
+      { text: "🗑 O'chirish", callback_data: `rem:del:${reminder.id}` },
+    ],
+  ];
+  return { text, keyboard };
+}
+
+export function remindersListView(chatId) {
+  const list = (reminders[chatId] || []).filter(Boolean);
+  ensureReminderIds(list);
+  if (!list.length) {
+    return {
+      text: "⏰ <b>ESLATMALAR</b>\n\n<blockquote>▫️ Hozircha eslatmalar yo'q.\n➕ Qo'shish: <code>/reminder matn</code></blockquote>",
+      keyboard: [],
+    };
+  }
+  const sorted = list.slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const maxShown = 15;
+  const shown = sorted.slice(0, maxShown);
+  const lines = [`⏰ <b>BARCHA ESLATMALAR</b> · <i>${list.length} ta</i>`, ''];
+  shown.forEach((r, i) => {
+    const off = r.enabled === false ? ' <i>(o\'chirilgan)</i>' : '';
+    lines.push(`<b>${i + 1}.</b> 🕐 <b>${escapeHtml(r.time)}</b> — ${escapeHtml(shortText(r.text, 120))}${off}`);
+  });
+  if (sorted.length > maxShown) lines.push(`<i>… yana ${sorted.length - maxShown} ta</i>`);
+  lines.push('', "<i>🧪 — sinab ko'rish · 🗑 — o'chirish</i>");
+  const rows = shown.map((r) => [
+    { text: `🧪 ${r.time} · ${shortText(r.text, 18)}`, callback_data: `rem:test:${r.id}` },
+    { text: '🗑', callback_data: `rem:del:${r.id}` },
+  ]);
+  return { text: lines.join('\n'), keyboard: rows };
+}
+
+/** Muddati kelgan eslatmalarni yuboradi va `lastFired` ni belgilaydi. */
+async function processDueReminders(now) {
+  const due = dueReminders(now);
+  for (const item of due) {
+    const { chatId, reminder, occurrenceDate, lateMinutes } = item;
+    reminder.lastFired = occurrenceDate;
+    saveState();
+    const text = buildReminderMessage(reminder, { lateMinutes });
+    const sent = await sendMessage(chatId, text, {
+      reply_markup: {
+        inline_keyboard: [[{ text: '✅ Qabul qildim', callback_data: 'rem:ack' }]],
+      },
+    });
+    if (sent) {
+      console.log(
+        `⏰ Eslatma yuborildi: chat=${chatId}, vaqt=${reminder.time}, sana=${occurrenceDate}` +
+          (lateMinutes > 1 ? `, kechikish=${lateMinutes} daq` : ''),
+      );
+    } else {
+      console.error(`⏰ Eslatma yuborilmadi: chat=${chatId}, vaqt=${reminder.time}`);
+    }
+  }
+}
+
 function startReminderLoop() {
   const check = async () => {
     const now = tashkentParts();
@@ -2930,21 +3174,8 @@ function startReminderLoop() {
       console.log(`🧹 Muddati o'tgan ${expired} ta tugatilgan vazifa avtomatik o'chirildi`);
     }
 
-    // 1) Oddiy eslatmalar (har kuni belgilangan vaqtda)
-    for (const [chatId, list] of Object.entries(reminders)) {
-      if (!Array.isArray(list)) continue;
-      for (const reminder of list) {
-        if (reminder.time === now.time && reminder.lastFired !== now.date) {
-          reminder.lastFired = now.date;
-          saveState();
-          await sendMessage(
-            chatId,
-            `⏰ <b>Eslatma!</b>\n\n📝 ${escapeHtml(reminder.text)}\n🕐 ${reminder.time}`,
-            mainKeyboard(),
-          );
-        }
-      }
-    }
+    // 1) Oddiy eslatmalar (har kuni belgilangan vaqtda, kechikish oynasi bilan)
+    await processDueReminders(now);
 
     // 2) Ertalabki xabar (06:30) va kunlik hisobot (23:00), catch-up bilan
     await processScheduledMessages(now);
@@ -3050,7 +3281,8 @@ async function main() {
   console.log(QWEN_API_KEY ? `🌐 AI: Qwen (${QWEN_MODEL})` : '🌐 AI: zaxira xizmati (QWEN_API_KEY berilmagan)');
   console.log(`🌅 Ertalabki xabar: ${MORNING_LABEL} (catch-up ${MORNING_CATCHUP_MINUTES} daq)`);
   console.log(`🌙 Kunlik hisobot: ${REPORT_LABEL} (catch-up ${REPORT_CATCHUP_MINUTES} daq)`);
-  console.log(`😴 Uyqu rejimi: ${NIGHT_FROM}–${MORNING_FROM} (Toshkent) — tashqi ping faqat ${MORNING_FROM}–${NIGHT_FROM}`);
+  console.log(`⏰ Eslatmalar: har 20 soniyada tekshiriladi (catch-up ${REMINDER_CATCHUP_MINUTES} daq)`);
+  console.log('🤖 Rejim: 24/7 uzluksiz ishlash');
   console.log('✅ Bot tayyor va ishlashga tayyor!');
 }
 

@@ -1,10 +1,11 @@
-name: Keep alive
+name: Keep alive (24/7)
 
 on:
   schedule:
-    # Toshkent (UTC+5) bo'yicha 06:00–22:55 oralig'ida har 5 daqiqada Render'ni uyg'oq
-    # ushlab turadi. 23:00–06:00 uyqu rejimida ping yuborilmaydi (server tejaladi).
-    - cron: '*/5 1-17 * * *'
+    # Bot 24/7 ishlashi uchun har 5 daqiqada Render health endpointga ping.
+    # Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlaydi —
+    # 5 daqiqalik ping uni doim uyg'oq ushlab turadi (kecha-yu kunduz).
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 jobs:
