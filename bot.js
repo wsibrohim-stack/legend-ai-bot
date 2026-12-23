@@ -8,6 +8,9 @@
  *   BOT_TOKEN        - Telegram bot tokeni (majburiy)
  *   BOT_PASSWORD     - botga kirish paroli (majburiy)
  *   VAULT_KEY        - parollar seyfini shifrlash kaliti
+ *   OPENAI_API_KEY   - OpenAI (GPT) API kaliti (sk-...) — ixtiyoriy, birinchi navbatda ishlatiladi
+ *   OPENAI_MODEL     - OpenAI modeli (standart: gpt-4o-mini)
+ *   OPENAI_BASE_URL  - ixtiyoriy, OpenAI-mos endpoint (standart: https://api.openai.com/v1)
  *   QWEN_API_KEY     - Alibaba DashScope (Qwen) API kaliti (sk-...)
  *   QWEN_MODEL       - Qwen modeli (standart: qwen-plus)
  *   QWEN_BASE_URL    - ixtiyoriy, OpenAI-mos endpoint
@@ -69,6 +72,11 @@ const VAULT_KEY = (process.env.VAULT_KEY || '').trim();
 const vaultCipherKey = VAULT_KEY ? crypto.scryptSync(VAULT_KEY, 'legend-vault', 32) : null;
 const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24 soat
 
+const OPENAI_API_KEY = (process.env.OPENAI_API_KEY || process.env.GPT_API_KEY || '').trim();
+const OPENAI_MODEL = (process.env.OPENAI_MODEL || 'gpt-4o-mini').trim();
+const OPENAI_BASE_URL = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1')
+  .trim()
+  .replace(/\/+$/, '');
 const QWEN_API_KEY = (process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY || '').trim();
 const QWEN_MODEL = (process.env.QWEN_MODEL || 'qwen-plus').trim();
 const QWEN_BASE_URLS = process.env.QWEN_BASE_URL
@@ -755,6 +763,23 @@ async function postJson(url, headers, body, timeoutMs = 45000) {
   return { ok: res.ok, status: res.status, json, text };
 }
 
+async function callOpenAI(messages) {
+  if (!OPENAI_API_KEY) return null;
+  try {
+    const r = await postJson(
+      `${OPENAI_BASE_URL}/chat/completions`,
+      { Authorization: `Bearer ${OPENAI_API_KEY}` },
+      { model: OPENAI_MODEL, messages, temperature: 0.7 },
+    );
+    const content = r.json?.choices?.[0]?.message?.content;
+    if (r.ok && typeof content === 'string' && content.trim()) return content.trim();
+    console.error(`OpenAI API xatosi: ${r.status} ${String(r.text).slice(0, 200)}`);
+  } catch (err) {
+    console.error("OpenAI API bilan bog'lanish xatosi:", err.message);
+  }
+  return null;
+}
+
 async function callQwen(messages) {
   if (!QWEN_API_KEY) return null;
   for (const base of QWEN_BASE_URLS) {
@@ -792,11 +817,17 @@ async function callFallbackAI(messages) {
 }
 
 async function callAI(messages, fallbackMessages = messages) {
+  // 1) OpenAI (GPT) — OPENAI_API_KEY berilgan bo'lsa
+  if (OPENAI_API_KEY) {
+    const gpt = await callOpenAI(messages);
+    if (gpt) return gpt;
+  }
+  // 2) Qwen — QWEN_API_KEY berilgan bo'lsa
   if (QWEN_API_KEY) {
     const qwen = await callQwen(messages);
     if (qwen) return qwen;
   }
-  // Qwen ishlamay qolsa ham shaxsiy ma'lumotsiz xabarlar zaxira AI ga yuboriladi.
+  // 3) Zaxira AI — shaxsiy ma'lumotlar hech qachon yuborilmaydi
   return callFallbackAI(fallbackMessages);
 }
 
@@ -856,8 +887,8 @@ export function buildSystemPrompt(chatId, question, schedule, includePersonal = 
     );
   }
 
-  // Shaxsiy ma'lumotlar faqat Qwen'ga yuboriladi; zaxira AI xizmatiga (pollinations.ai) hech qachon ketmaydi.
-  if (includePersonal && QWEN_API_KEY) {
+  // Shaxsiy ma'lumotlar faqat ishonchli API (OpenAI/Qwen) ga yuboriladi; zaxira AI xizmatiga (pollinations.ai) hech qachon ketmaydi.
+  if (includePersonal && (OPENAI_API_KEY || QWEN_API_KEY)) {
     const ctx = assistantContextLines(chatId);
     if (ctx.length) {
       lines.push('');
@@ -904,7 +935,10 @@ async function sendAIAnswer(chatId, text) {
   await sendMessage(chatId, "🤔 O'ylayapman...");
   const reply = await getAIResponse(chatId, text);
   if (!reply) {
-    const hint = QWEN_API_KEY ? '' : '\n\nℹ️ Qwen API kaliti (QWEN_API_KEY) hali sozlanmagan.';
+    const hint =
+      OPENAI_API_KEY || QWEN_API_KEY
+        ? ''
+        : '\n\nℹ️ OpenAI (GPT) yoki Qwen API kaliti hali sozlanmagan.';
     await sendMessage(
       chatId,
       `❌ AI xizmatiga ulanib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.${hint}`,
@@ -1314,6 +1348,37 @@ Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-h
   `.trim();
 
   await sendWithMenu(chatId, message);
+}
+
+// /start va parol muvaffaqiyatli kiritilganda: bugungi ob-havo + mavjud vazifalar
+export async function buildStartBrief(chatId, { prefix = '', weatherData = undefined } = {}) {
+  const blocks = [];
+  if (prefix) blocks.push(prefix);
+
+  if (WEATHER_ENABLED) {
+    const w =
+      weatherData === undefined
+        ? await weather.fetchWeather(WEATHER_CITY).catch(() => null)
+        : weatherData;
+    blocks.push(
+      `🌤 <b>Bugungi ob-havo — ${escapeHtml(WEATHER_CITY)}</b>\n` +
+        (w
+          ? reportWeatherBlock(w)
+          : "⚠️ <i>Ob-havoni olib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.</i>"),
+    );
+  }
+
+  const pending = (todos[chatId] || []).filter((t) => t && !t.done);
+  if (pending.length > 0) {
+    const lines = [`📋 <b>Bugungi vazifalar (${pending.length} ta):</b>`];
+    pending.slice(0, 10).forEach((t, i) => {
+      lines.push(`${i + 1}. ${escapeHtml(shortText(t.text, 120))}`);
+    });
+    if (pending.length > 10) lines.push(`… va yana ${pending.length - 10} ta`);
+    blocks.push(lines.join('\n'));
+  }
+
+  return blocks.join('\n\n');
 }
 
 function ensureSubscriber(chatId, msg = null) {
@@ -1957,6 +2022,8 @@ function registerHandlers() {
     const user = getUser(chatId);
 
     if (isAuthenticated(chatId)) {
+      const brief = await buildStartBrief(chatId);
+      if (brief) await sendWithMenu(chatId, brief);
       await sendWelcomeMessage(chatId, msg.from?.first_name || 'Foydalanuvchi');
       return;
     }
@@ -2010,16 +2077,11 @@ Bu botga kirish uchun parol kerak.
             `👤 Obunachi qo'shildi: chat=${chatId}, name=${subscribers[chatId].name}`,
           );
 
-          await sendMessage(
-            chatId,
-            `
-✅ <b>Muvaffaqiyatli!</b>
-
-Parol to'g'ri. Botga xush kelibsiz! 🎉
-
-Buyruqlar ro'yxati uchun /help yuboring.
-            `.trim(),
-          );
+          const brief = await buildStartBrief(chatId, {
+            prefix:
+              "✅ <b>Muvaffaqiyatli!</b>\n\nParol to'g'ri. Botga xush kelibsiz! 🎉",
+          });
+          await sendWithMenu(chatId, brief);
           await sendWelcomeMessage(chatId, msg.from?.first_name || 'Foydalanuvchi');
         } else {
           user.loginAttempts++;
@@ -2900,7 +2962,7 @@ Raqamni yozing: 👇
 ⏱ Ishlash vaqti: ${hours}s ${minutes}d ${seconds}sek
 📦 Node.js: ${process.version}
 💾 Xotira: ${(process.memoryUsage().heapUsed / 1024 / 1024).toFixed(2)} MB
-🤖 AI rejimi: ${QWEN_API_KEY ? `Qwen (${escapeHtml(QWEN_MODEL)})` : 'Zaxira AI xizmati'}
+🤖 AI rejimi: ${OPENAI_API_KEY ? `OpenAI (${escapeHtml(OPENAI_MODEL)})` : QWEN_API_KEY ? `Qwen (${escapeHtml(QWEN_MODEL)})` : 'Zaxira AI xizmati'}
 
 📋 Vazifalar: ${todos[chatId]?.length || 0} ta
 📝 Eslatmalar: ${notes[chatId]?.length || 0} ta
@@ -3533,7 +3595,13 @@ async function main() {
 
   console.log(BOT_PASSWORD ? '🔐 Parol himoyasi faol' : "⚠️ BOT_PASSWORD yo'q: hech kim kira olmaydi");
   if (!VAULT_KEY) console.log("⚠️ VAULT_KEY yo'q: seyfga yangi parol saqlanmaydi");
-  console.log(QWEN_API_KEY ? `🌐 AI: Qwen (${QWEN_MODEL})` : '🌐 AI: zaxira xizmati (QWEN_API_KEY berilmagan)');
+  console.log(
+    OPENAI_API_KEY
+      ? `🌐 AI: OpenAI (${OPENAI_MODEL})`
+      : QWEN_API_KEY
+        ? `🌐 AI: Qwen (${QWEN_MODEL})`
+        : '🌐 AI: zaxira xizmati (OPENAI_API_KEY/QWEN_API_KEY berilmagan)',
+  );
   console.log(`🌅 Ertalabki xabar: ${MORNING_LABEL} (catch-up ${MORNING_CATCHUP_MINUTES} daq)`);
   console.log(`🌙 Kunlik hisobot: ${REPORT_LABEL} (catch-up ${REPORT_CATCHUP_MINUTES} daq)`);
   console.log(`⏰ Eslatmalar: har 20 soniyada tekshiriladi (catch-up ${REMINDER_CATCHUP_MINUTES} daq)`);

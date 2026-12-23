@@ -48,8 +48,8 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - `/malumot Nomi: qiymat` — yangi ma'lumot qo'shish (xabar chatdan o'chiriladi).
 - `/malumot` (yoki «🗂 Ma'lumotlarim» tugmasi) — ro'yxatni ko'rish.
 - `/malumot_ochir N` — ro'yxatdagi N-raqamli ma'lumotni o'chirish.
-- AI shaxsiy ma'lumotlarni faqat `QWEN_API_KEY` sozlangan bo'lsa ko'radi; zaxira AI
-  xizmatiga (pollinations.ai) shaxsiy ma'lumotlar hech qachon yuborilmaydi.
+- AI shaxsiy ma'lumotlarni faqat ishonchli API kaliti (`OPENAI_API_KEY` yoki `QWEN_API_KEY`) sozlangan
+  bo'lsa ko'radi; zaxira AI xizmatiga (pollinations.ai) shaxsiy ma'lumotlar hech qachon yuborilmaydi.
 
 ## Kirish va xavfsizlik
 
@@ -95,7 +95,8 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 - `/bugun` — bugungi darslar, `/ertaga` — ertangi darslar.
 - AI jadval ma'lumotini **faqat savol jadvalga aloqador bo'lsa** (bugun/ertaga/indin/hozir,
   hafta kuni, «dars», «jadval», «hafta» va h.k.) oladi. Umumiy savollarda jadval qo'shilmaydi.
-- AI promptiga Toshkent sanasi/vaqti qo'shiladi; shaxsiy eslatmalar/vazifalar/yozuvlar esa faqat `QWEN_API_KEY` sozlangan bo'lsa qo'shiladi.
+- AI promptiga Toshkent sanasi/vaqti qo'shiladi; shaxsiy eslatmalar/vazifalar/yozuvlar esa faqat `OPENAI_API_KEY` yoki `QWEN_API_KEY` sozlangan bo'lsa qo'shiladi.
+- `/start` (parol kiritilgandan keyin yoki sessiya faol bo'lsa) bugungi ob-havoni va bajarilmagan vazifalar bo'lsa ularning ro'yxatini ko'rsatadi.
 
 ## Ob-havo
 
@@ -110,7 +111,10 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `BOT_PASSWORD` | Botga kirish paroli (majburiy) |
 | `OWNER_CHAT_ID` | Bot faqat shu Telegram ID'ga xizmat qiladi |
 | `VAULT_KEY` | Parollar seyfini shifrlash kaliti (uzun tasodifiy matn; yo'qotilsa, parollar ochilmaydi) |
-| `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). Berilmasa, zaxira AI xizmatidan foydalaniladi |
+| `OPENAI_API_KEY` | OpenAI (GPT) API kaliti (`sk-...`). Berilsa, AI birinchi navbatda GPT orqali ishlaydi. ChatGPT Plus akkaunti API kalit bermaydi — platform.openai.com dan olinadi |
+| `OPENAI_MODEL` | OpenAI modeli (standart: `gpt-4o-mini`) |
+| `OPENAI_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint (standart: `https://api.openai.com/v1`) |
+| `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). OpenAI kaliti bo'lmasa ishlatiladi; ikkalasi ham bo'lmasa zaxira AI xizmati |
 | `QWEN_MODEL` | Qwen modeli (standart: `qwen-plus`) |
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
 | `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
@@ -148,7 +152,8 @@ npm install
 # BOT_TOKEN=...
 # BOT_PASSWORD=...
 # VAULT_KEY=...
-# QWEN_API_KEY=sk-...   (ixtiyoriy)
+# OPENAI_API_KEY=sk-...  (ixtiyoriy — GPT)
+# QWEN_API_KEY=sk-...    (ixtiyoriy — Qwen)
 npm run bot
 ```
 
@@ -158,7 +163,7 @@ npm run bot
 - Build command: `npm install --omit=dev`
 - Start command: `npm start`
 - Health check path: `/`
-- Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `VAULT_KEY`, `OWNER_CHAT_ID`, `QWEN_API_KEY` (ixtiyoriy)
+- Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `VAULT_KEY`, `OWNER_CHAT_ID`, `OPENAI_API_KEY` yoki `QWEN_API_KEY` (ixtiyoriy)
 
 Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kunduzi
 (06:00–23:00 Toshkent) uyg'oq bo'lishi, tunda esa uxlashi uchun quyidagilar ishlatiladi:
