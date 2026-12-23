@@ -101,8 +101,13 @@ const WEATHER_ENABLED = !['0', 'false', 'off', 'no'].includes(
 // Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlaydi.
 // Bot uyg'oq bo'lganda o'zini-o'zi ping qilib, kunduzi Render'ni uyg'oq ushlab turadi;
 // uyqu rejimida (23:00–06:00) self-ping to'xtaydi (tunda eslatma bo'lmasa).
+// SELF_PING_URL -> Render (RENDER_EXTERNAL_URL) yoki Railway (RAILWAY_PUBLIC_DOMAIN).
 // SELF_PING_URL bo'sh bo'lsa (masalan, lokal testda) o'chirilgan bo'ladi.
-const SELF_PING_URL = (process.env.SELF_PING_URL || process.env.RENDER_EXTERNAL_URL || '')
+const SELF_PING_URL = (
+  process.env.SELF_PING_URL ||
+  process.env.RENDER_EXTERNAL_URL ||
+  (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '')
+)
   .trim()
   .replace(/\/+$/, '');
 const SELF_PING_INTERVAL_MS = Math.max(
@@ -597,9 +602,8 @@ function mainKeyboard() {
   return {
     reply_markup: {
       keyboard: [
-        [{ text: '🌤 Ob-havo' }, { text: '🕐 Vaqt' }],
-        [{ text: '📋 Vazifalar' }, { text: '📝 Yozuvlar' }],
-        [{ text: '💭 Iqtibos' }, { text: '📊 Hisobot' }],
+        [{ text: '🌤 Ob-havo' }, { text: '📋 Vazifalar' }],
+        [{ text: '📝 Yozuvlar' }, { text: '📊 Hisobot' }],
         [{ text: "🔑 Parol qo'shish" }, { text: "🗂 Ma'lumotlarim" }],
         [{ text: '❓ Yordam' }],
       ],
@@ -627,17 +631,12 @@ const TEXT_ROUTES = {
   'ob havo': 'weather',
   obhavo: 'weather',
   weather: 'weather',
-  vaqt: 'time',
-  vaxt: 'time',
-  time: 'time',
   vazifalar: 'todo',
   vazifa: 'todo',
   todo: 'todo',
   yozuvlar: 'notes',
   yozuv: 'notes',
   notes: 'notes',
-  iqtibos: 'quote',
-  quote: 'quote',
   hisobot: 'report',
   report: 'report',
   yordam: 'help',
@@ -659,7 +658,6 @@ export function detectTextRoute(text) {
   const key = normalizeMenuText(text);
   if (!key) return null;
   if (WEATHER_TEXT_RE.test(key)) return 'weather';
-  if (/^(?:soat\s+necha|vaqt\s+necha|vaqt\s+qancha)$/u.test(key)) return 'time';
   return TEXT_ROUTES[key] || null;
 }
 
@@ -668,6 +666,16 @@ export function detectTextRoute(text) {
 // ---------------------------------------------------------------------------
 let bot = null;
 let healthServer = null;
+
+async function sendPhoto(chatId, photoPath, options = {}) {
+  const payload = { parse_mode: 'HTML', ...options };
+  try {
+    return await bot.sendPhoto(chatId, photoPath, payload);
+  } catch (err) {
+    console.error('sendPhoto xatosi:', err.message);
+    return null;
+  }
+}
 
 async function sendMessage(chatId, text, options = {}) {
   const payload = { parse_mode: 'HTML', ...options };
@@ -1287,8 +1295,8 @@ ${emoji} <b>${greeting}, ${escapeHtml(firstName)}!</b>
 Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar va eslatmalar — hammasi shu yerda.
 
 🧰 <b>Pastdagi tugmalar:</b>
-• 🌤 Ob-havo · 🕐 Vaqt · 📋 Vazifalar · 📝 Yozuvlar
-• 💭 Iqtibos · 📊 Hisobot · 🔑 Parol qo'shish · ❓ Yordam
+• 🌤 Ob-havo · 📋 Vazifalar · 📝 Yozuvlar
+• 📊 Hisobot · 🔑 Parol qo'shish · 🗂 Ma'lumotlarim · ❓ Yordam
 
 📅 <b>Dars jadvali (SST-101):</b> /bugun · /ertaga
 «Ertaga qaysi darslarim bor?» deb yozsangiz, AI jadvalni SST jadvalidan olib javob beradi.
@@ -1329,21 +1337,6 @@ async function sendWeather(chatId, city) {
   }
   const weatherData = await weather.fetchWeather(cityName);
   await sendWithMenu(chatId, weather.formatWeatherDetails(weatherData, cityName));
-}
-
-async function sendTime(chatId) {
-  const now = sst.tashkentNow();
-  const sec = pad2(now.second);
-  const text = `🕐 <b>Hozirgi vaqt</b>\n\n📅 ${escapeHtml(sst.formatUzDate(now, true))}\n⏰ <b>${now.hhmm}:${sec}</b>\n\n🌍 Vaqt zonasi: <code>Asia/Tashkent</code>`;
-  await sendWithMenu(chatId, text);
-}
-
-async function sendQuote(chatId) {
-  const q = randomQuote();
-  await sendWithMenu(
-    chatId,
-    `💭 <b>Kunlik iqtibos</b>\n\n"${escapeHtml(q.text)}"\n\n— <i>${escapeHtml(q.author)}</i>`,
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1772,27 +1765,42 @@ async function sendNotesList(chatId) {
   );
 }
 
+const HELP_PHOTO_PATH = path.join(__dirname, 'assets', 'help.jpg');
+
+export function buildHelpCaption() {
+  return [
+    '✨ <b>LEGEND AI — YORDAM MARKAZI</b> ✨',
+    '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄',
+    '',
+    "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
+    '',
+    '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b>',
+    "📊 <b>Hisobot</b> · 🔑 <b>Parol qo'shish</b> · 🗂 <b>Ma'lumotlarim</b>",
+    '',
+    "💡 <i>To'liq yo'riqnoma keyingi xabarda.</i>",
+  ].join('\n');
+}
+
 export function buildHelpText() {
   return [
     '📖 <b>YORDAM MARKAZI</b>',
-    '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄',
+    '━━━━━━━━━━━━━━━━━━━━━━━━',
     '',
-    "<blockquote>🤖 Men LEGEND AI — shaxsiy yordamchingizman.\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
+    "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
     '',
     '🧭 <b>PASTKI TUGMALAR</b>',
     '🌤 <b>Ob-havo</b> — Toshkent ob-havosi va ertangi prognoz',
-    '🕐 <b>Vaqt</b> — hozirgi vaqt (Toshkent)',
     "📋 <b>Vazifalar</b> — qo'shish, ro'yxat va holatni o'zgartirish",
     '📝 <b>Yozuvlar</b> — barcha yozuvlaringiz',
-    '💭 <b>Iqtibos</b> — kunlik motivatsion iqtibos',
     '📊 <b>Hisobot</b> — chiroyli kunlik hisobot',
-    '🔑 <b>Parol qo\'shish</b> — parollarni yashirin saqlash',
-    '❓ <b>Yordam</b> — shu yo\'riqnoma',
+    "🔑 <b>Parol qo'shish</b> — parollarni yashirin saqlash",
+    "🗂 <b>Ma'lumotlarim</b> — shaxsiy ma'lumotlarni ko'rish va o'chirish",
+    "❓ <b>Yordam</b> — shu yo'riqnoma",
     '',
     '📋 <b>VAZIFALAR</b>',
     "• «📋 Vazifalar» → <b>➕ Vazifa qo'shish</b> yoki <b>📋 Vazifalar ro'yxati</b>",
     '• Raqamli tugmani bosing va holatni tanlang:',
-    '  <b>✅ Bajarildi</b> · <b>⏭ Qoldirildi</b> · <b>🏁 Tugatildi</b> · <b>🗑 O\'chirish</b>',
+    "  <b>✅ Bajarildi</b> · <b>⏭ Qoldirildi</b> · <b>🏁 Tugatildi</b> · <b>🗑 O'chirish</b>",
     "• 🏁 Tugatilgan vazifalar <b>48 soatdan so'ng</b> avtomatik o'chiriladi",
     '• Buyruqlar: <code>/todo matn</code> · <code>/done N</code> · <code>/del N</code>',
     '',
@@ -1803,8 +1811,8 @@ export function buildHelpText() {
     '',
     '📝 <b>YOZUVLAR VA ESLATMALAR</b>',
     '• <code>/note [matn]</code> · <code>/notes</code> · <code>/delnote N</code>',
-    '• <code>/reminder [matn]</code> — eslatma qo\'yish · <code>/reminders</code> — ro\'yxat',
-    '• Eslatma vaqti kelganda darhol yuboriladi; bot o\'chib qolsa <b>60 daqiqagacha</b> kechikib bo\'lsa ham yetib boradi',
+    "• <code>/reminder [matn]</code> — eslatma qo'yish · <code>/reminders</code> — ro'yxat",
+    "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chib qolsa <b>60 daqiqagacha</b> kechikib bo'lsa ham yetib boradi",
     '',
     '⏰ <b>AVTOMATIK XABARLAR</b>',
     `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
@@ -1815,7 +1823,7 @@ export function buildHelpText() {
     '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
-    '• <code>/time</code> · <code>/weather [shahar]</code> · <code>/quote</code>',
+    '• <code>/weather [shahar]</code> — ob-havo · <code>/malumot</code> — shaxsiy ma\'lumotlar',
     '• <code>/parollar</code> — parollar seyfi',
     '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
     '• <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
@@ -1825,6 +1833,16 @@ export function buildHelpText() {
 }
 
 async function sendHelp(chatId) {
+  if (fs.existsSync(HELP_PHOTO_PATH)) {
+    const photo = await sendPhoto(chatId, HELP_PHOTO_PATH, {
+      caption: buildHelpCaption(),
+      ...mainKeyboard(),
+    });
+    if (photo) {
+      await sendWithMenu(chatId, buildHelpText());
+      return;
+    }
+  }
   await sendWithMenu(chatId, buildHelpText());
 }
 
@@ -1917,10 +1935,8 @@ export async function sendScheduleDay(chatId, offset = 0) {
 
 async function handleMenuRoute(chatId, route, msg = null) {
   if (route === 'weather') return sendWeather(chatId, WEATHER_CITY);
-  if (route === 'time') return sendTime(chatId);
   if (route === 'todo') return sendTodoList(chatId);
   if (route === 'notes') return sendNotesList(chatId);
-  if (route === 'quote') return sendQuote(chatId);
   if (route === 'report') return sendReport(chatId, '', msg);
   if (route === 'vault') return sendVaultMenu(chatId);
   if (route === 'personal') {
@@ -2217,7 +2233,7 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
         return;
       }
 
-      // Pastki menyu tugmalari (🌤 Ob-havo, 🕐 Vaqt, ...)
+      // Pastki menyu tugmalari (🌤 Ob-havo, 📋 Vazifalar, ...)
       const menuRoute = detectTextRoute(text);
       if (menuRoute) {
         delete gameSessions[chatId];
@@ -2500,19 +2516,6 @@ To'xtatish uchun /cancel yuboring.
     await sendHelp(chatId);
   });
 
-  // /time
-  command(/^\/time(?:@\w+)?$/, async (msg) => {
-    const chatId = String(msg.chat.id);
-    if (!isAuthenticated(chatId)) {
-      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
-      return;
-    }
-    await sendMessage(
-      chatId,
-      `🕐 <b>Hozirgi vaqt:</b>\n\n${escapeHtml(formatTime())}\n\n🌍 Vaqt zonasi: Asia/Tashkent`,
-    );
-  });
-
   // /weather [shahar]
   command(/^\/weather(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
     const chatId = String(msg.chat.id);
@@ -2522,16 +2525,6 @@ To'xtatish uchun /cancel yuboring.
     }
     const city = (match?.[1] || WEATHER_CITY).trim();
     await sendWeather(chatId, city);
-  });
-
-  // /quote
-  command(/^\/quote(?:@\w+)?$/, async (msg) => {
-    const chatId = String(msg.chat.id);
-    if (!isAuthenticated(chatId)) {
-      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
-      return;
-    }
-    await sendQuote(chatId);
   });
 
   // /parollar - parollar seyfi
@@ -3362,7 +3355,8 @@ function buildStatusPayload() {
 }
 
 function startHealthServer() {
-  const port = process.env.PORT;
+  // Render PORT beradi; Railway'da standart 3000 (yoki o'z PORT env'i).
+  const port = process.env.PORT || 3000;
   if (!port) return;
 
   healthServer = http.createServer((req, res) => {
@@ -3441,9 +3435,7 @@ async function registerBotCommands() {
       { command: 'help', description: 'Barcha buyruqlar' },
       { command: 'bugun', description: 'Bugungi darslar (SST-101)' },
       { command: 'ertaga', description: 'Ertangi darslar (SST-101)' },
-      { command: 'time', description: 'Hozirgi vaqt' },
       { command: 'weather', description: 'Ob-havo' },
-      { command: 'quote', description: 'Motivatsion iqtibos' },
       { command: 'todo', description: 'Vazifalar' },
       { command: 'parollar', description: 'Parollar seyfi' },
       { command: 'note', description: 'Yozuv qo\'shish' },

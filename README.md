@@ -1,20 +1,22 @@
 # 🤖 LEGEND AI — @cslegend_ai_bot
 
-Kunlik yordamchi Telegram bot: AI suhbat, SST-101 dars jadvali, ob-havo, vaqt,
+Kunlik yordamchi Telegram bot: AI suhbat, SST-101 dars jadvali, ob-havo,
 vazifalar, yozuvlar, eslatmalar, kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
 
 ## Pastki menyu tugmalari
 
 Kirgandan keyin pastda doimiy tugmalar chiqadi:
 
-- 🌤 Ob-havo · 🕐 Vaqt
-- 📋 Vazifalar · 📝 Yozuvlar
-- 💭 Iqtibos · 📊 Hisobot
+- 🌤 Ob-havo · 📋 Vazifalar
+- 📝 Yozuvlar · 📊 Hisobot
 - 🔑 Parol qo'shish · 🗂 Ma'lumotlarim
 - ❓ Yordam
 
-Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vaqt», «vazifalar»,
-«yozuvlar», «iqtibos», «hisobot», «parollar», «ma'lumotlarim», «yordam»).
+«❓ Yordam» bosilganda neon uslubidagi rasm va chiroyli sarlavhali matn, so'ng to'liq
+yo'riqnoma yuboriladi.
+
+Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
+«yozuvlar», «hisobot», «parollar», «ma'lumotlarim», «yordam»).
 
 ## 📋 Vazifalar (inline tugmalar)
 
@@ -181,7 +183,7 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 
 - AI: `/ai <savol>`, `/cancel`
 - Jadval: `/bugun`, `/ertaga`
-- Vaqt/ob-havo: `/time`, `/weather [shahar]`, `/quote`
+- Ob-havo: `/weather [shahar]`
 - Vazifalar: `/todo [matn]`, `/done N`, `/del N` (tugmalar bilan ham boshqariladi)
 - Parollar: `/parollar` (seyf menyusi; qo'shish tugmalar orqali)
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
