@@ -91,6 +91,16 @@ const WEATHER_CITY = (process.env.WEATHER_CITY || 'Toshkent').trim() || 'Toshken
 const WEATHER_ENABLED = !['0', 'false', 'off', 'no'].includes(
   String(process.env.WEATHER_ENABLED ?? '1').trim().toLowerCase(),
 );
+// Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlaydi.
+// Bot uyg'oq bo'lganda o'zini-o'zi ping qilib, 24/7 uyg'oq ushlab turadi.
+// SELF_PING_URL bo'sh bo'lsa (masalan, lokal testda) o'chirilgan bo'ladi.
+const SELF_PING_URL = (process.env.SELF_PING_URL || process.env.RENDER_EXTERNAL_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+const SELF_PING_INTERVAL_MS = Math.max(
+  60,
+  Number(process.env.SELF_PING_INTERVAL_SEC || 300) || 300,
+) * 1000; // standart: har 5 daqiqada
 
 function parseHm(value, fallback) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(value || '').trim());
@@ -3186,14 +3196,51 @@ function startReminderLoop() {
   }, 20000);
 }
 
+const healthStats = {
+  startedAt: Date.now(),
+  lastPingAt: null,
+  pingCount: 0,
+};
+let selfPingTimer = null;
+
 // ---------------------------------------------------------------------------
 // Health-check server (Render Web Service uchun)
 // ---------------------------------------------------------------------------
+function buildStatusPayload() {
+  const now = Date.now();
+  return {
+    ok: true,
+    bot: '@cslegend_ai_bot',
+    startedAt: new Date(healthStats.startedAt).toISOString(),
+    uptimeSec: Math.round((now - healthStats.startedAt) / 1000),
+    now: new Date(now).toISOString(),
+    lastPingAt: healthStats.lastPingAt ? new Date(healthStats.lastPingAt).toISOString() : null,
+    pings: healthStats.pingCount,
+    selfPing: SELF_PING_URL ? `${SELF_PING_URL} (${Math.round(SELF_PING_INTERVAL_MS / 1000)}s)` : 'off',
+    reminders: Object.values(reminders).reduce(
+      (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+      0,
+    ),
+    todos: Object.values(todos).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0),
+  };
+}
+
 function startHealthServer() {
   const port = process.env.PORT;
   if (!port) return;
 
   healthServer = http.createServer((req, res) => {
+    healthStats.lastPingAt = Date.now();
+    healthStats.pingCount += 1;
+    const pathname = (req.url || '/').split('?')[0];
+    if (pathname === '/status') {
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify(buildStatusPayload(), null, 2));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('LEGEND AI bot ishlayapti');
   });
@@ -3205,6 +3252,28 @@ function startHealthServer() {
   healthServer.listen(Number(port), '0.0.0.0', () => {
     console.log(`🌐 Health server ${port}-portda ishlayapti`);
   });
+}
+
+// Bot uyg'oq bo'lganda o'zini-o'zi ping qiladi (Render uxlab qolmasligi uchun).
+// Tashqi pinger (cron-job.org, GitHub Actions) ham qo'shimcha kafolat bo'lib qoladi.
+function startSelfPing() {
+  if (!SELF_PING_URL) return;
+  const ping = async () => {
+    try {
+      const res = await fetch(`${SELF_PING_URL}/`, {
+        headers: { 'User-Agent': 'legend-ai-self-ping' },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!res.ok) console.error(`🔁 Self-ping xatosi: HTTP ${res.status}`);
+    } catch (err) {
+      console.error('🔁 Self-ping xatosi:', err.message);
+    }
+  };
+  selfPingTimer = setInterval(() => {
+    ping().catch(() => {});
+  }, SELF_PING_INTERVAL_MS);
+  if (typeof selfPingTimer.unref === 'function') selfPingTimer.unref();
+  console.log(`🔁 Self-ping yoqildi: ${SELF_PING_URL} (har ${Math.round(SELF_PING_INTERVAL_MS / 1000)} soniyada)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -3267,6 +3336,7 @@ async function main() {
   registerHandlers();
   startReminderLoop();
   startHealthServer();
+  startSelfPing();
 
   try {
     const me = await bot.getMe();
@@ -3301,6 +3371,7 @@ process.on('SIGINT', () => {
   } catch {
     // e'tiborsiz
   }
+  clearInterval(selfPingTimer);
   healthServer?.close();
   process.exit(0);
 });
@@ -3312,6 +3383,7 @@ process.on('SIGTERM', () => {
   } catch {
     // e'tiborsiz
   }
+  clearInterval(selfPingTimer);
   healthServer?.close();
   process.exit(0);
 });

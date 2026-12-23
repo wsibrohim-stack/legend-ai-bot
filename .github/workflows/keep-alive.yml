@@ -13,4 +13,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping bot health endpoint
-        run: curl -fsS --max-time 60 --retry 2 https://legend-ai-bot.onrender.com/ || true
+        run: curl -fsS --max-time 60 --retry 2 https://cslegend-ai-bot.onrender.com/ || true

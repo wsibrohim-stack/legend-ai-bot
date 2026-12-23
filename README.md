@@ -95,6 +95,8 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `GH_STATE_REPO` | Holat saqlanadigan xususiy repo (masalan `user/legend-ai-bot-data`) |
 | `GH_STATE_PATH` | Holat fayli nomi (standart: `bot-data.json`) |
 | `PORT` | Hosting beradigan port (health-check server uchun) |
+| `SELF_PING_URL` | Bot o'zini ping qiladigan manzil (Render'da `RENDER_EXTERNAL_URL` avtomatik beriladi) |
+| `SELF_PING_INTERVAL_SEC` | Self-ping oralig'i, soniyada (standart `300` = 5 daqiqa) |
 
 ### Avtomatik saqlash
 
@@ -124,16 +126,22 @@ npm run bot
 - Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `QWEN_API_KEY` (ixtiyoriy)
 
 Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot **24/7** ishlashi uchun
-tashqi ping kecha-yu kunduz har 5 daqiqada yuboriladi:
+3 qatlamli uyg'oq ushlash ishlatiladi:
 
-- GitHub Actions: `.github/workflows/keep-alive.yml` — `*/5 * * * *` (UTC), ya'ni har 5 daqiqada.
-- cron-job.org kabi tashqi xizmat ham **24/7, har 5 daqiqada** `https://legend-ai-bot.onrender.com/`
-  manzilini ping qilishi kerak (eski tunda to'xtaydigan jadval bo'lsa, uni 24/7 ga o'zgartiring).
+- **Self-ping (asosiy):** bot uyg'oq bo'lganda har 5 daqiqada o'zining `RENDER_EXTERNAL_URL` manzilini
+  ping qiladi (`SELF_PING_URL` yoki Render avtomatik beradigan `RENDER_EXTERNAL_URL`). Shu sababli uyg'ongan
+  bot keyin uxlab qolmaydi. Holatni ko'rish: `GET https://cslegend-ai-bot.onrender.com/status`.
+- **Tashqi pinger:** `cron-job.org` kabi xizmat **24/7, har 1–5 daqiqada**
+  `https://cslegend-ai-bot.onrender.com/` manzilini ping qilsa, bot uxlab qolgan bo'lsa ham darhol uyg'onadi.
+- **GitHub Actions:** `.github/workflows/keep-alive.yml` — `*/5 * * * *` (UTC), qo'shimcha zaxira.
+  (GitHub Actions cron ba'zan kechikadi, shuning uchun yagona pinger sifatida ishonib bo'lmaydi.)
 - Eslatmalar tunda ham ishlaydi: bot uxlamagani uchun 23:00–06:00 oralig'idagi eslatmalar ham
   o'z vaqtida yetib boradi.
-- ⚠️ Render bepul planda oyiga **750 soat** beriladi. Bitta xizmat 24/7 ishlaganda ~730–744 soat
-  sarflaydi — shu sababli boshqa bepul xizmatlar (masalan, alohida jadval boti) uzoq vaqt uyg'oq
-  turmasligi kerak, aks holda oylik limit tugab, xizmatlar to'xtatilishi mumkin.
+- ⚠️ Render bepul planda har bir workspace'ga oyiga **750 soat** beriladi. Shu sababli `legend-ai-bot`
+  alohida (yangi) Render workspace'da, boshqa botlar esa eski workspace'da turadi. Bitta workspace'da
+  bir nechta uyg'oq xizmat bo'lsa, limit tugab, barcha xizmatlar oy oxirigacha to'xtatiladi.
+- Eski `legend-ai-bot.onrender.com` manzili ishlatilmaydi (xizmat o'chirilgan); yangi manzil —
+  `https://cslegend-ai-bot.onrender.com/`.
 
 ## Buyruqlar
 
