@@ -3356,7 +3356,7 @@ async function syncSleepPolling(now = tashkentParts()) {
   if (!shouldRun && !pollingPaused) {
     pollingBusy = true;
     try {
-      await bot.stopPolling({ cancel: true });
+      await bot.stopPolling();
       pollingPaused = true;
       console.log(`🌙 Uyqu rejimi (${SLEEP_LABEL}–${WAKE_LABEL}): Telegram polling to'xtatildi`);
     } catch (err) {
