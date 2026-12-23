@@ -45,6 +45,29 @@ const int = (value, fallback = 0) => {
   return Number.isFinite(n) ? Math.round(n) : fallback;
 };
 
+// Inglizcha wttr.in tavsifini o'zbekcha qilish (code noma'lum bo'lganda)
+const EN_DESC_UZ = [
+  [/smoky\s*haze|smoke|haze/i, '🌫 Tutunli tuman'],
+  [/mist|fog/i, '🌫 Tumanli'],
+  [/dust|sand/i, '🌫 Changli'],
+  [/thunder|storm/i, '⛈ Momaqaldiroq'],
+  [/sleet|freezing|icy/i, "🌧 Muzli yomg'ir"],
+  [/snow|blizzard|flurr/i, '❄️ Qorli'],
+  [/drizzle|patchy\s*light\s*rain|light\s*rain/i, "🌦 Mayda yomg'ir"],
+  [/rain|shower/i, "🌧 Yomg'irli"],
+  [/overcast/i, '☁️ Bulutli'],
+  [/partly\s*cloudy|cloudy/i, '⛅ Qisman bulutli'],
+  [/sunny|clear/i, '☀️ Quyoshli'],
+];
+
+export function englishDescUz(text) {
+  const s = String(text || '').trim();
+  for (const [re, uz] of EN_DESC_UZ) {
+    if (re.test(s)) return uz;
+  }
+  return '';
+}
+
 export function weatherDescUz(code, fallback = '') {
   const c = Number(code);
   if (c === 113) return '☀️ Quyoshli';
@@ -57,7 +80,10 @@ export function weatherDescUz(code, fallback = '') {
     return "🌧 Muzli yomg'ir";
   }
   if ([176, 263, 266, 293, 296, 299, 302, 305, 308, 353, 356, 359].includes(c)) return "🌧 Yomg'irli";
-  return fallback || '🌤 Ochiq';
+  if (c === 149 || c === 145 || c === 146) return '🌫 Tutunli tuman';
+  if (c === 248 || c === 260 || c === 143 || c === 144 || c === 142) return '🌫 Tumanli';
+  if ([320, 324, 327, 330, 333, 336, 344, 352, 362, 365, 374, 377, 320].includes(c)) return '❄️ Qorli';
+  return englishDescUz(fallback) || '🌤 Ochiq';
 }
 
 export function wmoDescUz(code) {

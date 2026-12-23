@@ -1000,66 +1000,54 @@ async function buildDailyDigest(chatId) {
   return buildMorningDigest(chatId);
 }
 
+function progressBar(done, total, size = 10) {
+  if (!total) return '';
+  const filled = Math.max(0, Math.min(size, Math.round((done / total) * size)));
+  return '🟩'.repeat(filled) + '⬜'.repeat(size - filled);
+}
+
+// Hisobotdagi ob-havo bloki (qisqa, dizaynli ko'rinish)
+function reportWeatherBlock(weatherData) {
+  if (weatherData === undefined || weatherData === null) {
+    return "⚠️ <i>Ob-havo ma'lumotini olib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.</i>";
+  }
+  const w = weatherData;
+  const lines = [];
+  const cond = escapeHtml(w.condition || '🌤 Ochiq');
+  lines.push(
+    `🌡 <b>${w.temp ?? '—'}°C</b> · his qilinadi <i>${w.feels ?? '—'}°C</i> · ${cond}`,
+  );
+  const dayParts = [];
+  if (w.max !== null && w.max !== undefined) dayParts.push(`kunduzi <b>${w.max}°C</b>`);
+  if (w.min !== null && w.min !== undefined) dayParts.push(`kechasi <b>${w.min}°C</b>`);
+  if (dayParts.length) lines.push(`📈 ${dayParts.join(' · ')}`);
+  const details = [`🌧 <b>${w.rain ?? 0}%</b>`];
+  if ((w.snow ?? 0) > 0) details.push(`❄️ <b>${w.snow}%</b>`);
+  if ((w.thunder ?? 0) > 0) details.push(`⛈ <b>${w.thunder}%</b>`);
+  details.push(`💧 <b>${w.humidity ?? 0}%</b>`);
+  details.push(`💨 <b>${w.wind ?? 0} km/soat</b>`);
+  lines.push(details.join(' · '));
+  if (w.tomorrow) {
+    const t = w.tomorrow;
+    const parts = [`🌡 <b>${t.min ?? 0}…${t.max ?? 0}°C</b>`];
+    if (t.condition) parts.push(escapeHtml(t.condition));
+    if ((t.rain ?? 0) > 0) parts.push(`🌧 <b>${t.rain}%</b>`);
+    if ((t.snow ?? 0) > 0) parts.push(`❄️ <b>${t.snow}%</b>`);
+    if ((t.thunder ?? 0) > 0) parts.push(`⛈ <b>${t.thunder}%</b>`);
+    lines.push(`➡️ <i>Ertaga:</i> ${parts.join(' · ')}`);
+  }
+  return lines.join('\n');
+}
+
 export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined, sched = undefined) {
   const now = nowInfo || sst.tashkentNow();
   const today = now;
   const tomorrow = sst.addDays(now, 1);
   const cur = now.hour * 60 + now.minute;
 
-  const lines = [
-    '🌙 <b>Kunlik hisobot</b>',
-    `📅 <i>${escapeHtml(sst.formatUzDate(today, true))}</i>`,
-    '',
-    '━━━━━━━━━━━━━━',
-    '',
-  ];
-
-  // Ob-havo
-  if (WEATHER_ENABLED) {
-    if (weatherData === undefined) {
-      // Sinxron chaqiruvda ob-havo ko'rsatilmaydi (oldin fetch qilinadi)
-      lines.push(`🌤 <b>${escapeHtml(WEATHER_CITY)} ob-havosi</b>`);
-      lines.push("⚠️ Ob-havo ma'lumotini olib bo'lmadi.");
-    } else {
-      lines.push(`🌤 <b>${escapeHtml(WEATHER_CITY)} ob-havosi</b>`);
-      lines.push(weather.formatWeatherShort(weatherData));
-      if (weatherData?.tomorrow) {
-        const tmr = weather.formatTomorrowShort(weatherData.tomorrow);
-        if (tmr) lines.push(`➡️ <i>Ertaga:</i> ${tmr}`);
-      }
-    }
-  } else {
-    lines.push("🌤 Ob-havo bo'limi o'chirilgan.");
-  }
-
-  // Bugungi darslar
-  const items = sst.lessonsFor(sched, today);
-  lines.push('');
-  if (items.length > 0) {
-    lines.push(`📚 <b>Bugungi darslar (${items.length} ta)</b>`);
-    items.forEach((it, i) => {
-      lines.push(lessonLineHtml(it, i + 1, sst.lessonStatus(it, cur)));
-    });
-  } else if (!sched) {
-    lines.push("📚 <b>Bugungi darslar:</b> jadval ma'lumoti yuklanmadi.");
-  } else {
-    lines.push("📚 <b>Bugungi darslar:</b> dars bo'lmadi.");
-  }
-
-  // Eslatmalar
   const remList = (reminders[chatId] || [])
     .slice()
     .sort((a, b) => String(a.time).localeCompare(String(b.time)));
-  lines.push('', '⏰ <b>Eslatmalar</b>');
-  if (remList.length > 0) {
-    for (const r of remList) {
-      lines.push(`• <b>${escapeHtml(r.time)}</b> — ${escapeHtml(r.text)}`);
-    }
-  } else {
-    lines.push("Eslatmalar yo'q.");
-  }
-
-  // Vazifalar
   const allTodos = todos[chatId] || [];
   const pending = [];
   allTodos.forEach((t, idx) => {
@@ -1073,71 +1061,153 @@ export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined
       doneToday.push(t);
     }
   }
-  lines.push('', '📋 <b>Vazifalar</b>');
-  if (!allTodos.length) {
-    lines.push("Hozircha vazifa yo'q. Qo'shish: <code>/todo matn</code>");
+  const doneCount = allTodos.length - pending.length;
+  const noteList = notes[chatId] || [];
+  const items = sst.lessonsFor(sched, today);
+  const tItems = sst.lessonsFor(sched, tomorrow);
+
+  const sep = '━━━━━━━━━━━━━━━━━━━━';
+  const lines = [];
+
+  // ── Sarlavha ──────────────────────────────────────────────────────────────
+  lines.push('🌙 <b>KUNLIK HISOBOT</b>');
+  lines.push(
+    `📅 <i>${escapeHtml(sst.formatUzDate(today, true))}</i> · 🕐 <i>${pad2(now.hour)}:${pad2(now.minute)}</i>`,
+  );
+  lines.push('');
+
+  // ── Qisqa xulosa ──────────────────────────────────────────────────────────
+  lines.push('📊 <b>BUGUNGI XULOSA</b>');
+  const summary = [
+    `📚 Darslar: <b>${items.length} ta</b>`,
+    `⏰ Eslatmalar: <b>${remList.length} ta</b>`,
+    `📋 Vazifalar: <b>${pending.length} ta</b> qoldi · ✅ <b>${doneCount} ta</b> bajarildi`,
+    `📝 Yozuvlar: <b>${noteList.length} ta</b>`,
+  ];
+  lines.push(`<blockquote>${summary.join('\n')}</blockquote>`);
+  lines.push('');
+  lines.push(sep);
+  lines.push('');
+
+  // ── Ob-havo ───────────────────────────────────────────────────────────────
+  lines.push(`🌤 <b>OB-HAVO</b> · <i>${escapeHtml(WEATHER_CITY)}</i>`);
+  lines.push(
+    WEATHER_ENABLED ? reportWeatherBlock(weatherData) : "<i>Ob-havo bo'limi o'chirilgan.</i>",
+  );
+  lines.push('');
+  lines.push(sep);
+  lines.push('');
+
+  // ── Bugungi darslar ───────────────────────────────────────────────────────
+  lines.push(
+    `📚 <b>BUGUNGI DARSLAR</b>${items.length ? ` · <i>${items.length} ta</i>` : ''}`,
+  );
+  if (items.length > 0) {
+    items.forEach((it) => {
+      const st = sst.lessonStatus(it, cur);
+      const icon = st.startsWith('✅') ? '✅' : st.startsWith('▶️') ? '▶️' : '⏳';
+      lines.push(
+        `${icon} <b>${escapeHtml(it.start || '')} – ${escapeHtml(it.end || '')}</b> · <b>${escapeHtml(
+          it.subject || '—',
+        )}</b>`,
+      );
+      const meta = [];
+      if (it.room) meta.push(`🚪 ${escapeHtml(it.room)}`);
+      if (it.teacher) meta.push(`👤 ${escapeHtml(it.teacher)}`);
+      if (meta.length) lines.push(`     ${meta.join(' · ')}`);
+    });
+  } else if (!sched) {
+    lines.push("⚠️ <i>Jadval ma'lumoti yuklanmadi.</i>");
+  } else if (today.weekday === 6) {
+    lines.push('🎉 <i>Dam olish kuni — dars yo\'q!</i>');
   } else {
+    lines.push("▫️ <i>Bugun dars yo'q</i>");
+  }
+
+  // ── Eslatmalar ────────────────────────────────────────────────────────────
+  lines.push('');
+  lines.push(`⏰ <b>ESLATMALAR</b>${remList.length ? ` · <i>${remList.length} ta</i>` : ''}`);
+  if (remList.length) {
+    for (const r of remList.slice(0, 15)) {
+      lines.push(`▸ <b>${escapeHtml(r.time)}</b> — ${escapeHtml(r.text)}`);
+    }
+    if (remList.length > 15) lines.push(`<i>… yana ${remList.length - 15} ta — /reminders</i>`);
+  } else {
+    lines.push("▫️ <i>Eslatmalar yo'q</i>");
+  }
+
+  // ── Vazifalar ─────────────────────────────────────────────────────────────
+  lines.push('');
+  lines.push('📋 <b>VAZIFALAR</b>');
+  if (!allTodos.length) {
+    lines.push("▫️ <i>Hozircha vazifa yo'q</i>");
+    lines.push("➕ Qo'shish: <code>/todo matn</code>");
+  } else {
+    const pct = Math.round((doneCount / allTodos.length) * 100);
     lines.push(
-      `⬜ Bajarilmagan: <b>${pending.length} ta</b> · ✅ Bajarilgan: <b>${allTodos.length - pending.length} ta</b>`,
+      `<blockquote>⬜ Bajarilmagan: <b>${pending.length} ta</b> · ✅ Bajarilgan: <b>${doneCount} ta</b>\n` +
+        `${progressBar(doneCount, allTodos.length)} <b>${pct}%</b></blockquote>`,
     );
     for (const [idx, t] of pending.slice(0, 10)) {
       lines.push(`${idx}. ⬜ ${escapeHtml(t.text)}`);
     }
-    if (pending.length > 10) lines.push(`<i>… yana ${pending.length - 10} ta</i>`);
+    if (pending.length > 10) lines.push(`<i>… yana ${pending.length - 10} ta — /todo</i>`);
     if (doneToday.length) {
-      lines.push(`✅ Bugun bajarilgan: <b>${doneToday.length} ta</b>`);
+      lines.push(`✅ <i>Bugun bajarilgan (${doneToday.length} ta):</i>`);
       for (const t of doneToday.slice(0, 5)) lines.push(`• <s>${escapeHtml(t.text)}</s>`);
     }
   }
 
-  // Yozuvlar
-  const noteList = notes[chatId] || [];
-  lines.push('', '📝 <b>Yozuvlar</b>');
+  // ── Yozuvlar ──────────────────────────────────────────────────────────────
+  lines.push('');
+  lines.push(`📝 <b>YOZUVLAR</b>${noteList.length ? ` · <i>${noteList.length} ta</i>` : ''}`);
   if (noteList.length) {
-    lines.push(`Jami: <b>${noteList.length} ta</b>`);
     for (const n of noteList.slice(-3).reverse()) {
       let noteText = String(n.text || '').replace(/\n/g, ' ');
       if (noteText.length > 160) noteText = noteText.slice(0, 157) + '…';
-      lines.push(`• ${escapeHtml(noteText)}`);
+      lines.push(`▸ ${escapeHtml(noteText)}`);
     }
     if (noteList.length > 3) lines.push(`<i>… yana ${noteList.length - 3} ta — /notes</i>`);
   } else {
-    lines.push("Hozircha yozuv yo'q. Qo'shish: <code>/note matn</code>");
+    lines.push("▫️ <i>Hozircha yozuv yo'q</i> · Qo'shish: <code>/note matn</code>");
   }
 
-  // Ertangi jadval
-  const tItems = sst.lessonsFor(sched, tomorrow);
+  // ── Ertangi jadval ────────────────────────────────────────────────────────
+  lines.push('');
+  lines.push(sep);
+  lines.push('');
   lines.push(
-    '',
-    `➡️ <b>Ertaga — ${sst.dayTitle(tomorrow.weekday)}, ${sst.formatUzDate(tomorrow, false)}</b>`,
+    `➡️ <b>ERTAGA</b> · <i>${sst.dayTitle(tomorrow.weekday)}, ${sst.formatUzDate(tomorrow, false)}</i>`,
   );
   if (tItems.length) {
-    lines.push(`Darslar: <b>${tItems.length} ta</b>`);
     tItems.forEach((it, i) => {
-      let row = `${i + 1}. <code>${escapeHtml(it.start || '')}–${escapeHtml(it.end || '')}</code> — ${escapeHtml(
+      let row = `<b>${i + 1}.</b> <b>${escapeHtml(it.start || '')} – ${escapeHtml(it.end || '')}</b> · ${escapeHtml(
         it.subject || '—',
       )}`;
       if (it.room) row += ` · 🚪 ${escapeHtml(it.room)}`;
+      if (it.teacher) row += ` · 👤 ${escapeHtml(it.teacher)}`;
       lines.push(row);
     });
   } else if (!sched) {
-    lines.push("Jadval ma'lumoti yuklanmadi.");
+    lines.push("⚠️ <i>Jadval ma'lumoti yuklanmadi.</i>");
+  } else if (tomorrow.weekday === 6) {
+    lines.push("🎉 <i>Dam olish kuni — dars yo'q!</i>");
   } else {
-    lines.push('✅ Dars yo\'q.');
+    lines.push("✅ <i>Dars yo'q</i>");
   }
 
+  // ── Footer: iqtibos, uyqu rejimi, jadval holati ──────────────────────────
+  const q = randomQuote();
+  lines.push('');
+  lines.push(sep);
+  lines.push(`💭 <blockquote>${escapeHtml(q.text)}\n— <i>${escapeHtml(q.author)}</i></blockquote>`);
+  lines.push(`🌙 <b>Uyqu rejimi:</b> ${NIGHT_FROM}–${MORNING_FROM}`);
+  lines.push(`🌅 Ertalab <b>${MORNING_LABEL}</b> da yangi xabar bilan uyg'onaman.`);
   const meta = sched?.meta || {};
   if (meta.updated_at) {
     const updated = String(meta.updated_at).replace('T', ' ').slice(0, 16);
-    lines.push('', `🔄 <i>SST jadvali yangilangan: ${escapeHtml(updated)}</i>`);
+    lines.push(`🔄 <i>Jadval yangilangan: ${escapeHtml(updated)}</i>`);
   }
-
-  lines.push(
-    '',
-    '━━━━━━━━━━━━━━',
-    `🌙 <b>Uyqu rejimi:</b> ${NIGHT_FROM}–${MORNING_FROM}`,
-    `🌅 Ertalab <b>${MORNING_LABEL}</b> da yangi xabar bilan uyg'onaman.`,
-  );
   return lines.join('\n');
 }
 
