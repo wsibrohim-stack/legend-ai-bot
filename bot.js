@@ -1,12 +1,13 @@
 /**
- * 🤖 LEGEND AI — Kunlik yordamchi Telegram bot (24/7)
+ * 🤖 LEGEND AI — Kunlik yordamchi Telegram bot (uyqu rejimi 23:00–06:00)
  *
  * Lokal ishga tushirish:  npm run bot   (tokenlar .env faylida bo'lishi kerak)
  * Hosting (Render):       npm install && npm start
  *
  * Muhit o'zgaruvchilari:
  *   BOT_TOKEN        - Telegram bot tokeni (majburiy)
- *   BOT_PASSWORD     - botga kirish paroli (standart: aix_917)
+ *   BOT_PASSWORD     - botga kirish paroli (majburiy)
+ *   VAULT_KEY        - parollar seyfini shifrlash kaliti
  *   QWEN_API_KEY     - Alibaba DashScope (Qwen) API kaliti (sk-...)
  *   QWEN_MODEL       - Qwen modeli (standart: qwen-plus)
  *   QWEN_BASE_URL    - ixtiyoriy, OpenAI-mos endpoint
@@ -18,6 +19,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import * as weather from './weather.js';
 import * as sst from './sst-schedule.js';
@@ -59,7 +61,12 @@ loadDotEnv(path.join(__dirname, '.env'));
 // Sozlamalar
 // ---------------------------------------------------------------------------
 const TOKEN = (process.env.BOT_TOKEN || '').trim();
-const BOT_PASSWORD = process.env.BOT_PASSWORD || 'aix_917';
+const BOT_PASSWORD = (process.env.BOT_PASSWORD || '').trim();
+// Berilsa, bot faqat shu Telegram ID egasiga xizmat qiladi
+const OWNER_CHAT_ID = (process.env.OWNER_CHAT_ID || '').trim();
+const isAllowed = (chatId) => !OWNER_CHAT_ID || String(chatId) === OWNER_CHAT_ID;
+const VAULT_KEY = (process.env.VAULT_KEY || '').trim();
+const vaultCipherKey = VAULT_KEY ? crypto.scryptSync(VAULT_KEY, 'legend-vault', 32) : null;
 const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24 soat
 
 const QWEN_API_KEY = (process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY || '').trim();
@@ -77,7 +84,7 @@ const FALLBACK_AI_MODEL = process.env.FALLBACK_AI_MODEL || 'openai-fast';
 const DATA_FILE = path.join(__dirname, 'bot-data.json');
 
 // ---------------------------------------------------------------------------
-// Rejalashtirilgan xabarlar (Toshkent vaqti) — bot 24/7 rejimida ishlaydi
+// Rejalashtirilgan xabarlar (Toshkent vaqti) — uyqu rejimi 23:00–06:00
 // ---------------------------------------------------------------------------
 const MORNING_TIME = (process.env.MORNING_TIME || '06:30').trim();
 const FULL_REPORT_TIME = (process.env.FULL_REPORT_TIME || '23:00').trim();
@@ -92,7 +99,8 @@ const WEATHER_ENABLED = !['0', 'false', 'off', 'no'].includes(
   String(process.env.WEATHER_ENABLED ?? '1').trim().toLowerCase(),
 );
 // Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlaydi.
-// Bot uyg'oq bo'lganda o'zini-o'zi ping qilib, 24/7 uyg'oq ushlab turadi.
+// Bot uyg'oq bo'lganda o'zini-o'zi ping qilib, kunduzi Render'ni uyg'oq ushlab turadi;
+// uyqu rejimida (23:00–06:00) self-ping to'xtaydi (tunda eslatma bo'lmasa).
 // SELF_PING_URL bo'sh bo'lsa (masalan, lokal testda) o'chirilgan bo'ladi.
 const SELF_PING_URL = (process.env.SELF_PING_URL || process.env.RENDER_EXTERNAL_URL || '')
   .trim()
@@ -116,6 +124,17 @@ const MORNING_HM = parseHm(MORNING_TIME, [6, 30]);
 const REPORT_HM = parseHm(FULL_REPORT_TIME, [23, 0]);
 const MORNING_LABEL = fmtHm(MORNING_HM);
 const REPORT_LABEL = fmtHm(REPORT_HM);
+
+// Uyqu rejimi (Toshkent vaqti): tunda bot uxlaydi va Render uxlab qoladi.
+// Tunda rejalashtirilgan eslatma bo'lsa, u yetib borishi uchun bot uyg'oq qoladi.
+const NIGHT_FROM = (process.env.NIGHT_FROM || '23:00').trim();
+const MORNING_FROM = (process.env.MORNING_FROM || '06:00').trim();
+const SLEEP_HM = parseHm(NIGHT_FROM, [23, 0]);
+const WAKE_HM = parseHm(MORNING_FROM, [6, 0]);
+const SLEEP_START_MIN = SLEEP_HM[0] * 60 + SLEEP_HM[1];
+const WAKE_START_MIN = WAKE_HM[0] * 60 + WAKE_HM[1];
+const SLEEP_LABEL = fmtHm(SLEEP_HM);
+const WAKE_LABEL = fmtHm(WAKE_HM);
 
 const SYSTEM_PROMPT =
   "Siz LEGEND AI — Telegram orqali ishlaydigan aqlli yordamchisiz. " +
@@ -167,8 +186,51 @@ function getReportRecipients() {
   return recipients;
 }
 
+// Shaxsiy ma'lumotlar bazasi (SQLite). Render diski vaqtinchalik bo'lgani uchun
+// qiymatlar shifrlangan holda umumiy holat bilan birga ham saqlanadi.
+const db = new DatabaseSync(':memory:');
+db.exec('CREATE TABLE personal (chat_id TEXT, name TEXT, value TEXT, PRIMARY KEY (chat_id, name))');
+
+export function setPersonal(chatId, name, value) {
+  if (!vaultCipherKey) return false;
+  db.prepare('INSERT OR REPLACE INTO personal VALUES (?, ?, ?)')
+    .run(String(chatId), name.slice(0, 50), encryptSecret(value.slice(0, 300)));
+  saveState();
+  return true;
+}
+
+export function listPersonal(chatId) {
+  return db.prepare('SELECT name, value FROM personal WHERE chat_id = ? ORDER BY rowid')
+    .all(String(chatId))
+    .map((row) => ({ name: row.name, value: decryptSecret(row.value) }));
+}
+
+export function deletePersonal(chatId, number) {
+  const row = listPersonal(chatId)[number - 1];
+  if (!row) return false;
+  db.prepare('DELETE FROM personal WHERE chat_id = ? AND name = ?').run(String(chatId), row.name);
+  saveState();
+  return true;
+}
+
+function personalText(chatId) {
+  const rows = listPersonal(chatId);
+  const body = rows.length
+    ? rows.map((r, i) => `${i + 1}. <b>${escapeHtml(r.name)}:</b> ${escapeHtml(r.value ?? "ochib bo'lmadi")}`).join('\n')
+    : "<i>Hozircha bo'sh</i>";
+  return [
+    "🗂 <b>SHAXSIY MA'LUMOTLARIM</b>",
+    '',
+    body,
+    '',
+    "➕ <code>/malumot Telefon: 90 123 45 67</code>",
+    "🗑 <code>/malumot_ochir 1</code>",
+  ].join('\n');
+}
+
 function collectState() {
-  return { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast };
+  const personal = db.prepare('SELECT chat_id, name, value FROM personal ORDER BY rowid').all();
+  return { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, personal };
 }
 
 function applyState(raw) {
@@ -186,6 +248,10 @@ function applyState(raw) {
         if (value && typeof value === 'object') store[chatId] = value;
       }
     }
+  }
+  for (const row of Array.isArray(raw?.personal) ? raw.personal : []) {
+    db.prepare('INSERT OR REPLACE INTO personal VALUES (?, ?, ?)')
+      .run(String(row.chat_id), String(row.name), String(row.value));
   }
   const last = raw && raw.scheduledLast;
   if (last && typeof last === 'object') {
@@ -251,7 +317,14 @@ async function fetchRemoteState() {
   }
 }
 
-async function saveRemoteState() {
+// Saqlashlar navbat bilan bajariladi, aks holda bir-biriga xalaqit beradi
+let saveQueue = Promise.resolve();
+function saveRemoteState() {
+  saveQueue = saveQueue.then(() => putRemoteState());
+  return saveQueue;
+}
+
+async function putRemoteState(attempt = 1) {
   if (!GH_STATE_TOKEN || !GH_STATE_REPO) return;
   try {
     const body = {
@@ -274,6 +347,11 @@ async function saveRemoteState() {
         signal: AbortSignal.timeout(20000),
       },
     );
+    if ((res.status === 409 || res.status === 422) && attempt < 4) {
+      // Versiya (sha) eskirgan: yangisini o'qib, qayta yozamiz
+      await fetchRemoteState();
+      return putRemoteState(attempt + 1);
+    }
     if (!res.ok) {
       console.error('Masofaviy holatni saqlash xatosi:', res.status, (await res.text()).slice(0, 200));
       return;
@@ -287,7 +365,14 @@ async function saveRemoteState() {
 
 export async function loadState() {
   let raw = null;
-  const remote = await fetchRemoteState();
+  let remote = await fetchRemoteState();
+  const useRemote = Boolean(GH_STATE_TOKEN && GH_STATE_REPO);
+  for (let i = 1; useRemote && !remote && i < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, i * 2000));
+    remote = await fetchRemoteState();
+  }
+  // Bo'sh holat bilan ishlab ketmaslik uchun to'xtaymiz (hosting qayta ishga tushiradi)
+  if (useRemote && !remote) throw new Error("GitHub'dan holatni o'qib bo'lmadi");
   if (remote) {
     raw = remote;
     console.log('☁️ Holat GitHub\'dagi xususiy repo\'dan yuklandi');
@@ -300,6 +385,7 @@ export async function loadState() {
   }
   if (raw) applyState(raw);
   seedSubscribersFromEnv();
+  if (encryptOldPasswords()) await saveStateNow();
   console.log('💾 Saqlangan ma\'lumotlar yuklandi');
 }
 
@@ -417,13 +503,24 @@ function getUser(chatId) {
 }
 
 function isAuthenticated(chatId) {
+  if (!isAllowed(chatId)) return false;
   const user = getUser(chatId);
+  const saved = subscribers[String(chatId)];
+  if (!user.authenticated && saved?.authAt && saved.authTag === authTag(chatId)) {
+    user.authenticated = true;
+    user.sessionStart = saved.authAt;
+  }
   if (!user.authenticated) return false;
   if (Date.now() - user.sessionStart > SESSION_DURATION) {
     user.authenticated = false;
     return false;
   }
   return true;
+}
+
+// Parol almashtirilsa, eski sessiyalar bekor bo'ladi
+function authTag(chatId) {
+  return crypto.createHmac('sha256', BOT_PASSWORD).update(String(chatId)).digest('hex').slice(0, 16);
 }
 
 function resetWaitingStates(user) {
@@ -503,7 +600,8 @@ function mainKeyboard() {
         [{ text: '🌤 Ob-havo' }, { text: '🕐 Vaqt' }],
         [{ text: '📋 Vazifalar' }, { text: '📝 Yozuvlar' }],
         [{ text: '💭 Iqtibos' }, { text: '📊 Hisobot' }],
-        [{ text: "🔑 Parol qo'shish" }, { text: '❓ Yordam' }],
+        [{ text: "🔑 Parol qo'shish" }, { text: "🗂 Ma'lumotlarim" }],
+        [{ text: '❓ Yordam' }],
       ],
       resize_keyboard: true,
       is_persistent: true,
@@ -548,6 +646,8 @@ const TEXT_ROUTES = {
   parollar: 'vault',
   parol: 'vault',
   'parol qoshish': 'vault',
+  malumotlarim: 'personal',
+  'ma lumotlarim': 'personal',
   'parol qo shish': 'vault',
   vault: 'vault',
 };
@@ -747,11 +847,14 @@ export function buildSystemPrompt(chatId, question, schedule) {
     );
   }
 
-  const ctx = assistantContextLines(chatId);
-  if (ctx.length) {
-    lines.push('');
-    lines.push("Foydalanuvchining shaxsiy ma'lumotlari (so'rasa shundan foydalan):");
-    lines.push(...ctx);
+  // Shaxsiy ma'lumotlar faqat Qwen'ga yuboriladi; zaxira AI xizmatiga (pollinations.ai) hech qachon ketmaydi.
+  if (QWEN_API_KEY) {
+    const ctx = assistantContextLines(chatId);
+    if (ctx.length) {
+      lines.push('');
+      lines.push("Foydalanuvchining shaxsiy ma'lumotlari (so'rasa shundan foydalan):");
+      lines.push(...ctx);
+    }
   }
 
   lines.push('');
@@ -1102,174 +1205,54 @@ function reportWeatherBlock(weatherData) {
 
 export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined, sched = undefined) {
   const now = nowInfo || sst.tashkentNow();
-  const today = now;
   const tomorrow = sst.addDays(now, 1);
-  const cur = now.hour * 60 + now.minute;
-
-  const remList = (reminders[chatId] || [])
-    .slice()
-    .sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const allTodos = todos[chatId] || [];
-  const pending = [];
-  allTodos.forEach((t, idx) => {
-    if (t && !t.done) pending.push([idx + 1, t]);
-  });
-  const doneToday = [];
-  for (const t of allTodos) {
-    if (!t || !t.done || !t.done_at) continue;
-    const doneDate = Date.parse(t.done_at);
-    if (Number.isFinite(doneDate) && sst.tashkentNow(new Date(doneDate)).iso === today.iso) {
-      doneToday.push(t);
-    }
-  }
-  const doneCount = allTodos.length - pending.length;
+  const pending = allTodos.filter((t) => t && !t.done);
+  const done = allTodos.length - pending.length;
+  const rems = (reminders[chatId] || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const noteList = notes[chatId] || [];
-  const items = sst.lessonsFor(sched, today);
-  const tItems = sst.lessonsFor(sched, tomorrow);
+  const lessonRow = (it) =>
+    `<code>${escapeHtml(it.start || '')}</code>  ${escapeHtml(it.subject || '—')}` +
+    (it.room ? ` <i>(${escapeHtml(it.room)})</i>` : '');
+  const list = (items, max, row) => {
+    const rows = items.slice(0, max).map(row);
+    if (items.length > max) rows.push(`<i>yana ${items.length - max} ta</i>`);
+    return rows.join('\n');
+  };
 
-  const sep = '━━━━━━━━━━━━━━━━━━━━';
-  const lines = [];
+  const blocks = [`📊 <b>KUNLIK HISOBOT</b>\n<i>${escapeHtml(sst.formatUzDate(now, true))} · ${pad2(now.hour)}:${pad2(now.minute)}</i>`];
 
-  // ── Sarlavha ──────────────────────────────────────────────────────────────
-  lines.push('🌙 <b>KUNLIK HISOBOT</b>');
-  lines.push(
-    `📅 <i>${escapeHtml(sst.formatUzDate(today, true))}</i> · 🕐 <i>${pad2(now.hour)}:${pad2(now.minute)}</i>`,
-  );
-  lines.push('');
-
-  // ── Qisqa xulosa ──────────────────────────────────────────────────────────
-  lines.push('📊 <b>BUGUNGI XULOSA</b>');
-  const summary = [
-    `📚 Darslar: <b>${items.length} ta</b>`,
-    `⏰ Eslatmalar: <b>${remList.length} ta</b>`,
-    `📋 Vazifalar: <b>${pending.length} ta</b> qoldi · ✅ <b>${doneCount} ta</b> bajarildi`,
-    `📝 Yozuvlar: <b>${noteList.length} ta</b>`,
-  ];
-  lines.push(`<blockquote>${summary.join('\n')}</blockquote>`);
-  lines.push('');
-  lines.push(sep);
-  lines.push('');
-
-  // ── Ob-havo ───────────────────────────────────────────────────────────────
-  lines.push(`🌤 <b>OB-HAVO</b> · <i>${escapeHtml(WEATHER_CITY)}</i>`);
-  lines.push(
-    WEATHER_ENABLED ? reportWeatherBlock(weatherData) : "<i>Ob-havo bo'limi o'chirilgan.</i>",
-  );
-  lines.push('');
-  lines.push(sep);
-  lines.push('');
-
-  // ── Bugungi darslar ───────────────────────────────────────────────────────
-  lines.push(
-    `📚 <b>BUGUNGI DARSLAR</b>${items.length ? ` · <i>${items.length} ta</i>` : ''}`,
-  );
-  if (items.length > 0) {
-    items.forEach((it) => {
-      const st = sst.lessonStatus(it, cur);
-      const icon = st.startsWith('✅') ? '✅' : st.startsWith('▶️') ? '▶️' : '⏳';
-      lines.push(
-        `${icon} <b>${escapeHtml(it.start || '')} – ${escapeHtml(it.end || '')}</b> · <b>${escapeHtml(
-          it.subject || '—',
-        )}</b>`,
-      );
-      const meta = [];
-      if (it.room) meta.push(`🚪 ${escapeHtml(it.room)}`);
-      if (it.teacher) meta.push(`👤 ${escapeHtml(it.teacher)}`);
-      if (meta.length) lines.push(`     ${meta.join(' · ')}`);
-    });
-  } else if (!sched) {
-    lines.push("⚠️ <i>Jadval ma'lumoti yuklanmadi.</i>");
-  } else if (today.weekday === 6) {
-    lines.push('🎉 <i>Dam olish kuni — dars yo\'q!</i>');
-  } else {
-    lines.push("▫️ <i>Bugun dars yo'q</i>");
+  if (WEATHER_ENABLED && weatherData) {
+    const w = weatherData;
+    let text = `🌤 <b>${escapeHtml(WEATHER_CITY)}: ${w.temp ?? '—'}°C</b>, ${escapeHtml(w.condition || '')}`;
+    if (w.tomorrow) text += `\nErtaga: ${w.tomorrow.min ?? '—'}…${w.tomorrow.max ?? '—'}°C, yog'in ${w.tomorrow.rain ?? 0}%`;
+    blocks.push(text);
   }
 
-  // ── Eslatmalar ────────────────────────────────────────────────────────────
-  lines.push('');
-  lines.push(`⏰ <b>ESLATMALAR</b>${remList.length ? ` · <i>${remList.length} ta</i>` : ''}`);
-  if (remList.length) {
-    for (const r of remList.slice(0, 15)) {
-      lines.push(`▸ <b>${escapeHtml(r.time)}</b> — ${escapeHtml(r.text)}`);
-    }
-    if (remList.length > 15) lines.push(`<i>… yana ${remList.length - 15} ta — /reminders</i>`);
-  } else {
-    lines.push("▫️ <i>Eslatmalar yo'q</i>");
+  if (allTodos.length) {
+    let text = `✅ <b>Vazifalar: ${done}/${allTodos.length}</b>\n${progressBar(done, allTodos.length, 8)}`;
+    if (pending.length) text += `\n${list(pending, 5, (t) => `• ${escapeHtml(shortText(t.text, 80))}`)}`;
+    blocks.push(text);
   }
 
-  // ── Vazifalar ─────────────────────────────────────────────────────────────
-  lines.push('');
-  lines.push('📋 <b>VAZIFALAR</b>');
-  if (!allTodos.length) {
-    lines.push("▫️ <i>Hozircha vazifa yo'q</i>");
-    lines.push("➕ Qo'shish: <code>/todo matn</code>");
-  } else {
-    const pct = Math.round((doneCount / allTodos.length) * 100);
-    lines.push(
-      `<blockquote>⬜ Bajarilmagan: <b>${pending.length} ta</b> · ✅ Bajarilgan: <b>${doneCount} ta</b>\n` +
-        `${progressBar(doneCount, allTodos.length)} <b>${pct}%</b></blockquote>`,
-    );
-    for (const [idx, t] of pending.slice(0, 10)) {
-      lines.push(`${idx}. ⬜ ${escapeHtml(t.text)}`);
-    }
-    if (pending.length > 10) lines.push(`<i>… yana ${pending.length - 10} ta — /todo</i>`);
-    if (doneToday.length) {
-      lines.push(`✅ <i>Bugun bajarilgan (${doneToday.length} ta):</i>`);
-      for (const t of doneToday.slice(0, 5)) lines.push(`• <s>${escapeHtml(t.text)}</s>`);
-    }
-  }
+  const lessons = sst.lessonsFor(sched, now);
+  if (lessons.length) blocks.push(`📚 <b>Bugungi darslar</b>\n${lessons.map(lessonRow).join('\n')}`);
 
-  // ── Yozuvlar ──────────────────────────────────────────────────────────────
-  lines.push('');
-  lines.push(`📝 <b>YOZUVLAR</b>${noteList.length ? ` · <i>${noteList.length} ta</i>` : ''}`);
+  const next = sst.lessonsFor(sched, tomorrow);
+  const nextText = !sched ? "Jadval yuklanmadi" : next.length ? next.map(lessonRow).join('\n') : "Dars yo'q 🎉";
+  blocks.push(`➡️ <b>Ertaga, ${sst.dayTitle(tomorrow.weekday)}</b>\n<blockquote expandable>${nextText}</blockquote>`);
+
+  if (rems.length) {
+    blocks.push(`⏰ <b>Eslatmalar</b>\n${list(rems, 5, (r) => `<code>${escapeHtml(r.time)}</code>  ${escapeHtml(shortText(r.text, 80))}`)}`);
+  }
   if (noteList.length) {
-    for (const n of noteList.slice(-3).reverse()) {
-      let noteText = String(n.text || '').replace(/\n/g, ' ');
-      if (noteText.length > 160) noteText = noteText.slice(0, 157) + '…';
-      lines.push(`▸ ${escapeHtml(noteText)}`);
-    }
-    if (noteList.length > 3) lines.push(`<i>… yana ${noteList.length - 3} ta — /notes</i>`);
-  } else {
-    lines.push("▫️ <i>Hozircha yozuv yo'q</i> · Qo'shish: <code>/note matn</code>");
+    blocks.push(`📝 <b>So'nggi yozuvlar</b>\n${list(noteList.slice(-3).reverse(), 3, (n) => `• ${escapeHtml(shortText(String(n.text || '').replace(/\n/g, ' '), 80))}`)}`);
   }
 
-  // ── Ertangi jadval ────────────────────────────────────────────────────────
-  lines.push('');
-  lines.push(sep);
-  lines.push('');
-  lines.push(
-    `➡️ <b>ERTAGA</b> · <i>${sst.dayTitle(tomorrow.weekday)}, ${sst.formatUzDate(tomorrow, false)}</i>`,
-  );
-  if (tItems.length) {
-    tItems.forEach((it, i) => {
-      let row = `<b>${i + 1}.</b> <b>${escapeHtml(it.start || '')} – ${escapeHtml(it.end || '')}</b> · ${escapeHtml(
-        it.subject || '—',
-      )}`;
-      if (it.room) row += ` · 🚪 ${escapeHtml(it.room)}`;
-      if (it.teacher) row += ` · 👤 ${escapeHtml(it.teacher)}`;
-      lines.push(row);
-    });
-  } else if (!sched) {
-    lines.push("⚠️ <i>Jadval ma'lumoti yuklanmadi.</i>");
-  } else if (tomorrow.weekday === 6) {
-    lines.push("🎉 <i>Dam olish kuni — dars yo'q!</i>");
-  } else {
-    lines.push("✅ <i>Dars yo'q</i>");
-  }
-
-  // ── Footer: iqtibos, 24/7 rejim, jadval holati ───────────────────────────
   const q = randomQuote();
-  lines.push('');
-  lines.push(sep);
-  lines.push(`💭 <blockquote>${escapeHtml(q.text)}\n— <i>${escapeHtml(q.author)}</i></blockquote>`);
-  lines.push("🤖 <b>Rejim:</b> 24/7 uzluksiz ishlayman — tunda ham eslatmalar o'z vaqtida keladi.");
-  lines.push(`🌅 Ertalab <b>${MORNING_LABEL}</b> da yangi xabar bilan salomlashaman.`);
-  const meta = sched?.meta || {};
-  if (meta.updated_at) {
-    const updated = String(meta.updated_at).replace('T', ' ').slice(0, 16);
-    lines.push(`🔄 <i>Jadval yangilangan: ${escapeHtml(updated)}</i>`);
-  }
-  return lines.join('\n');
+  blocks.push(`<blockquote>${escapeHtml(q.text)}\n— ${escapeHtml(q.author)}</blockquote>`);
+  blocks.push(`🌙 <b>Uyqu rejimi:</b> ${SLEEP_LABEL}–${WAKE_LABEL} (tunda uxlayman)`);
+  return blocks.join('\n\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -1305,7 +1288,8 @@ Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-h
 
 🌅 <b>Har kuni ${MORNING_LABEL} da</b> — ertalabki xabar: ob-havo, bugungi darslar, eslatmalar va vazifalar.
 📊 <b>Har kuni ${REPORT_LABEL} da</b> — to'liq kunlik hisobot.
-⏰ <b>Eslatmalar</b> — har kuni belgilangan vaqtda, 24/7 rejimida uzluksiz yuboriladi.
+⏰ <b>Eslatmalar</b> — belgilangan vaqtda yuboriladi.
+🌙 <b>Uyqu rejimi: ${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda uxlayman; tunda eslatma bo'lsa, u vaqtida yetib borishi uchun uyg'oq qolaman.
 
 💡 <b>Bugungi iqtibos:</b>
 "${escapeHtml(q.text)}"
@@ -1614,12 +1598,49 @@ function findPassword(chatId, id) {
   return { list, entry: list[index], index };
 }
 
+function encryptSecret(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', vaultCipherKey, iv);
+  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return ['enc:v1', iv, cipher.getAuthTag(), data]
+    .map((part) => (Buffer.isBuffer(part) ? part.toString('base64') : part))
+    .join(':');
+}
+
+function decryptSecret(value) {
+  if (!String(value).startsWith('enc:v1:')) return String(value);
+  if (!vaultCipherKey) return null;
+  try {
+    const [iv, tag, data] = String(value).split(':').slice(2).map((p) => Buffer.from(p, 'base64'));
+    const decipher = crypto.createDecipheriv('aes-256-gcm', vaultCipherKey, iv, { authTagLength: 16 });
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function encryptOldPasswords() {
+  if (!vaultCipherKey) return false;
+  let changed = false;
+  for (const list of Object.values(passwords)) {
+    for (const entry of Array.isArray(list) ? list : []) {
+      if (entry?.secret && !String(entry.secret).startsWith('enc:v1:')) {
+        entry.secret = encryptSecret(String(entry.secret));
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 export function addPassword(chatId, name, secret) {
+  if (!vaultCipherKey) return null;
   if (!passwords[chatId]) passwords[chatId] = [];
   const list = passwords[chatId];
   const entry = {
     name: String(name).slice(0, 100),
-    secret: String(secret).slice(0, 500),
+    secret: encryptSecret(String(secret).slice(0, 500)),
     created_at: new Date().toISOString(),
     id: nextNumericId(list),
   };
@@ -1689,7 +1710,7 @@ export function vaultDetailView(chatId, id) {
   const text = [
     `🔐 <b>${escapeHtml(entry.name)}</b>`,
     '',
-    `<blockquote>🔒 <code>${escapeHtml(entry.secret)}</code></blockquote>`,
+    `<blockquote>🔒 <code>${escapeHtml(decryptSecret(entry.secret) ?? "Ochib bo'lmadi: VAULT_KEY noto'g'ri")}</code></blockquote>`,
     '',
     `📅 Qo'shilgan: <i>${escapeHtml(vaultDate(entry.created_at))}</i>`,
   ].join('\n');
@@ -1782,7 +1803,8 @@ export function buildHelpText() {
     `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
     `📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
     '• <code>/digest on | off</code> · <code>/hisobot on | off</code>',
-    '🤖 Bot <b>24/7</b> rejimida ishlaydi — eslatmalar har doim o\'z vaqtida keladi',
+    `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi`,
+    "• Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi",
     '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
@@ -1869,7 +1891,7 @@ export async function sendReport(chatId, arg = '', msg = null) {
   const enabled = sub.reportEnabled !== false;
   await sendWithMenu(
     chatId,
-    `${text}\n\n<i>Obuna: ${enabled ? 'yoqilgan ✅' : "o'chirilgan 🔕"} · /hisobot on | off</i>`,
+    enabled ? text : `${text}\n\n<i>Avtomatik hisobot o'chiq · /hisobot on</i>`,
   );
 }
 
@@ -1894,6 +1916,11 @@ async function handleMenuRoute(chatId, route, msg = null) {
   if (route === 'quote') return sendQuote(chatId);
   if (route === 'report') return sendReport(chatId, '', msg);
   if (route === 'vault') return sendVaultMenu(chatId);
+  if (route === 'personal') {
+    return isAuthenticated(chatId)
+      ? sendMessage(chatId, personalText(chatId))
+      : sendMessage(chatId, "🔐 Avval /start yuborib parolni kiriting.");
+  }
   if (route === 'help') return sendHelp(chatId);
 }
 
@@ -1938,7 +1965,7 @@ Bu botga kirish uchun parol kerak.
 
       // Parol kiritish rejimi
       if (user.waitingForPassword && !isCommand) {
-        if (text === BOT_PASSWORD) {
+        if (text === BOT_PASSWORD && isAllowed(chatId)) {
           user.authenticated = true;
           user.sessionStart = Date.now();
           user.waitingForPassword = false;
@@ -1951,6 +1978,8 @@ Bu botga kirish uchun parol kerak.
             enabled: existing ? existing.enabled !== false : true,
             reportEnabled: existing ? existing.reportEnabled !== false : true,
             addedAt: existing?.addedAt || Date.now(),
+            authAt: user.sessionStart,
+            authTag: authTag(chatId),
           };
           saveState();
           scheduleSubscriberEnvSync();
@@ -2050,7 +2079,9 @@ Qayta urinish uchun /start yuboring.
         } catch {
           // O'chirib bo'lmasa ham davom etamiz
         }
-        const view = vaultAddedView(entry);
+        const view = entry
+          ? vaultAddedView(entry)
+          : { text: '⚠️ Seyf sozlanmagan (VAULT_KEY yo\'q). Parol saqlanmadi.', keyboard: [] };
         await sendMessage(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
         return;
       }
@@ -2662,6 +2693,31 @@ ${noteList}
     await sendDigest(chatId, match?.[1] || '', msg);
   });
 
+  // /malumot [Nomi: qiymat], /malumot_ochir N
+  command(/^\/malumot(_ochir)?(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start yuborib parolni kiriting.");
+      return;
+    }
+    const arg = (match[2] || '').trim();
+    if (match[1]) {
+      const ok = deletePersonal(chatId, Number(arg));
+      await sendMessage(chatId, ok ? "🗑 O'chirildi." : "⚠️ Bunday raqam yo'q.");
+    } else if (arg) {
+      const parts = /^([^:]+):\s*([\s\S]+)$/.exec(arg);
+      if (!parts) {
+        await sendMessage(chatId, "Shunday yozing: <code>/malumot Nomi: qiymat</code>");
+        return;
+      }
+      const ok = setPersonal(chatId, parts[1].trim(), parts[2].trim());
+      try { await bot.deleteMessage(chatId, msg.message_id); } catch { /* shart emas */ }
+      await sendMessage(chatId, ok ? '✅ Saqlandi.' : "⚠️ VAULT_KEY yo'q, saqlanmadi.");
+      return;
+    }
+    await sendMessage(chatId, personalText(chatId));
+  });
+
   // /hisobot [on|off] (yoki /report) - kunlik hisobot (23:00)
   const reportCmd = /^\/(?:hisobot|report)(?:@\w+)?(?:\s+(\S+))?$/;
   command(reportCmd, async (msg, match) => {
@@ -2862,6 +2918,11 @@ Raqamni yozing: 👇
     user.sessionStart = null;
     user.waitingForPassword = false;
     resetWaitingStates(user);
+    if (subscribers[chatId]) {
+      delete subscribers[chatId].authAt;
+      delete subscribers[chatId].authTag;
+      saveState();
+    }
     await sendMessage(
       chatId,
       `
@@ -2916,6 +2977,8 @@ let scheduledBusy = false;
 async function processScheduledMessages(now) {
   if (scheduledBusy) return;
   const due = dueScheduled(now);
+  due.morning = due.morning.filter(isAllowed);
+  due.report = due.report.filter(isAllowed);
   if (!due.morning.length && !due.report.length) return;
 
   scheduledBusy = true;
@@ -3026,6 +3089,76 @@ export function reminderOccurrence(reminder, now, catchup = REMINDER_CATCHUP_MIN
     return { occurrenceDate: yesterday, scheduledTime: time, lateMinutes: lateFromYesterday };
   }
   return null;
+}
+
+function addDaysToDate(dateStr, days) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function isMinuteInSleepWindow(minuteOfDay) {
+  if (SLEEP_START_MIN === WAKE_START_MIN) return false;
+  if (SLEEP_START_MIN < WAKE_START_MIN) {
+    return minuteOfDay >= SLEEP_START_MIN && minuteOfDay < WAKE_START_MIN;
+  }
+  return minuteOfDay >= SLEEP_START_MIN || minuteOfDay < WAKE_START_MIN;
+}
+
+/** Hozir uyqu rejimi oralig'idami (Toshkent vaqti bo'yicha). */
+export function isSleepTime(now) {
+  return isMinuteInSleepWindow(hmStringToMinutes(now.time));
+}
+
+/**
+ * Uyqu oralig'ida davom etayotgan tunda rejalashtirilgan eslatma bormi?
+ * Bo'lsa, bot o'z vaqtida yuborish uchun uyg'oq qoladi (self-ping davom etadi).
+ * - Joriy uyqu siklida hali kelmagan tunda eslatmasi bor, yoki
+ * - Hozir yuborilishi kerak bo'lgan (catch-up oynasidagi) eslatma bor.
+ */
+export function hasPendingNightReminder(now, source = reminders, catchup = REMINDER_CATCHUP_MINUTES) {
+  if (!isSleepTime(now)) return false;
+  const nowMin = hmStringToMinutes(now.time);
+  let cycleStartDate;
+  if (SLEEP_START_MIN > WAKE_START_MIN) {
+    // Kechqurun 23:00 dan ertalab 06:00 gacha davom etadigan uyqu sikli
+    cycleStartDate = nowMin >= SLEEP_START_MIN ? now.date : previousDateString(now.date);
+  } else {
+    cycleStartDate = now.date;
+  }
+
+  for (const list of Object.values(source || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const reminder of list) {
+      if (!reminder || reminder.enabled === false) continue;
+      const time = parseReminderTime(reminder.time);
+      if (!time) continue;
+
+      // Hozir yuborilishi kerak bo'lgan eslatma (kechikkan bo'lsa ham)
+      const occ = reminderOccurrence(reminder, now, catchup);
+      if (occ && reminder.lastFired !== occ.occurrenceDate) return true;
+
+      const rm = hmStringToMinutes(time);
+      if (!isMinuteInSleepWindow(rm)) continue;
+
+      let occDate;
+      if (SLEEP_START_MIN < WAKE_START_MIN) occDate = cycleStartDate;
+      else if (rm >= SLEEP_START_MIN) occDate = cycleStartDate;
+      else occDate = addDaysToDate(cycleStartDate, 1);
+
+      if (reminder.lastFired === occDate) continue;
+      if (occDate > now.date) return true;
+      if (occDate === now.date && rm >= nowMin) return true;
+    }
+  }
+  return false;
+}
+
+/** Bot hozir o'zini ping qilib uyg'oq turishi kerakmi? */
+export function shouldSelfPing(now = tashkentParts(), source = reminders, catchup = REMINDER_CATCHUP_MINUTES) {
+  if (!isSleepTime(now)) return true;
+  return hasPendingNightReminder(now, source, catchup);
 }
 
 /** Berilgan vaqtda yuborilishi kerak bo'lgan eslatmalar ro'yxati (sof mantiq). */
@@ -3152,11 +3285,9 @@ export function remindersListView(chatId) {
 
 /** Muddati kelgan eslatmalarni yuboradi va `lastFired` ni belgilaydi. */
 async function processDueReminders(now) {
-  const due = dueReminders(now);
+  const due = dueReminders(now).filter((item) => isAllowed(item.chatId));
   for (const item of due) {
     const { chatId, reminder, occurrenceDate, lateMinutes } = item;
-    reminder.lastFired = occurrenceDate;
-    saveState();
     const text = buildReminderMessage(reminder, { lateMinutes });
     const sent = await sendMessage(chatId, text, {
       reply_markup: {
@@ -3164,6 +3295,8 @@ async function processDueReminders(now) {
       },
     });
     if (sent) {
+      reminder.lastFired = occurrenceDate;
+      saveState();
       console.log(
         `⏰ Eslatma yuborildi: chat=${chatId}, vaqt=${reminder.time}, sana=${occurrenceDate}` +
           (lateMinutes > 1 ? `, kechikish=${lateMinutes} daq` : ''),
@@ -3191,8 +3324,13 @@ function startReminderLoop() {
     await processScheduledMessages(now);
   };
 
+  let busy = false; // bir eslatma ikki marta ketmasligi uchun
   setInterval(() => {
-    check().catch((err) => console.error('Eslatma tekshiruvi xatosi:', err));
+    if (busy) return;
+    busy = true;
+    check()
+      .catch((err) => console.error('Eslatma tekshiruvi xatosi:', err))
+      .finally(() => { busy = false; });
   }, 20000);
 }
 
@@ -3210,18 +3348,9 @@ function buildStatusPayload() {
   const now = Date.now();
   return {
     ok: true,
-    bot: '@cslegend_ai_bot',
     startedAt: new Date(healthStats.startedAt).toISOString(),
     uptimeSec: Math.round((now - healthStats.startedAt) / 1000),
     now: new Date(now).toISOString(),
-    lastPingAt: healthStats.lastPingAt ? new Date(healthStats.lastPingAt).toISOString() : null,
-    pings: healthStats.pingCount,
-    selfPing: SELF_PING_URL ? `${SELF_PING_URL} (${Math.round(SELF_PING_INTERVAL_MS / 1000)}s)` : 'off',
-    reminders: Object.values(reminders).reduce(
-      (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
-      0,
-    ),
-    todos: Object.values(todos).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0),
   };
 }
 
@@ -3255,10 +3384,26 @@ function startHealthServer() {
 }
 
 // Bot uyg'oq bo'lganda o'zini-o'zi ping qiladi (Render uxlab qolmasligi uchun).
-// Tashqi pinger (cron-job.org, GitHub Actions) ham qo'shimcha kafolat bo'lib qoladi.
+// Uyqu rejimida (23:00-06:00) self-ping to'xtatiladi — bot va Render uxlaydi.
+// Tunda rejalashtirilgan eslatma bo'lsa, u vaqtida yetib borishi uchun self-ping davom etadi.
+// Tashqi pinger (cron-job.org, GitHub Actions) ertalab botni uyg'otadi.
 function startSelfPing() {
   if (!SELF_PING_URL) return;
+  let pausedLogged = false;
   const ping = async () => {
+    const nowInfo = tashkentParts();
+    const keepAwake = shouldSelfPing(nowInfo);
+    if (!keepAwake) {
+      if (!pausedLogged) {
+        console.log(`🌙 Uyqu rejimi (${SLEEP_LABEL}–${WAKE_LABEL}): self-ping to'xtatildi`);
+        pausedLogged = true;
+      }
+      return;
+    }
+    if (pausedLogged) {
+      console.log('🌅 Uyqu rejimi tugadi: self-ping qayta yoqildi');
+      pausedLogged = false;
+    }
     try {
       const res = await fetch(`${SELF_PING_URL}/`, {
         headers: { 'User-Agent': 'legend-ai-self-ping' },
@@ -3273,7 +3418,9 @@ function startSelfPing() {
     ping().catch(() => {});
   }, SELF_PING_INTERVAL_MS);
   if (typeof selfPingTimer.unref === 'function') selfPingTimer.unref();
-  console.log(`🔁 Self-ping yoqildi: ${SELF_PING_URL} (har ${Math.round(SELF_PING_INTERVAL_MS / 1000)} soniyada)`);
+  console.log(
+    `🔁 Self-ping yoqildi: ${SELF_PING_URL} (har ${Math.round(SELF_PING_INTERVAL_MS / 1000)} soniya; uyqu rejimi ${SLEEP_LABEL}–${WAKE_LABEL})`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -3297,6 +3444,7 @@ async function registerBotCommands() {
       { command: 'reminder', description: 'Eslatma qo\'yish' },
       { command: 'reminders', description: 'Eslatmalar ro\'yxati' },
       { command: 'digest', description: 'Ertalabki xabar 06:30 (on/off)' },
+      { command: 'malumot', description: "Shaxsiy ma'lumotlarim" },
       { command: 'hisobot', description: 'Kunlik hisobot 23:00 (on/off)' },
       { command: 'calc', description: 'Kalkulyator' },
       { command: 'translate', description: 'Tarjimon' },
@@ -3347,12 +3495,13 @@ async function main() {
 
   await registerBotCommands();
 
-  console.log('🔐 Parol himoyasi faol');
+  console.log(BOT_PASSWORD ? '🔐 Parol himoyasi faol' : "⚠️ BOT_PASSWORD yo'q: hech kim kira olmaydi");
+  if (!VAULT_KEY) console.log("⚠️ VAULT_KEY yo'q: seyfga yangi parol saqlanmaydi");
   console.log(QWEN_API_KEY ? `🌐 AI: Qwen (${QWEN_MODEL})` : '🌐 AI: zaxira xizmati (QWEN_API_KEY berilmagan)');
   console.log(`🌅 Ertalabki xabar: ${MORNING_LABEL} (catch-up ${MORNING_CATCHUP_MINUTES} daq)`);
   console.log(`🌙 Kunlik hisobot: ${REPORT_LABEL} (catch-up ${REPORT_CATCHUP_MINUTES} daq)`);
   console.log(`⏰ Eslatmalar: har 20 soniyada tekshiriladi (catch-up ${REMINDER_CATCHUP_MINUTES} daq)`);
-  console.log('🤖 Rejim: 24/7 uzluksiz ishlash');
+  console.log(`🌙 Uyqu rejimi: ${SLEEP_LABEL}–${WAKE_LABEL} (tunda bot uxlaydi; tunda eslatma bo'lsa uyg'oq qoladi)`);
   console.log('✅ Bot tayyor va ishlashga tayyor!');
 }
 

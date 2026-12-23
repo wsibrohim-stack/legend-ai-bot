@@ -10,10 +10,11 @@ Kirgandan keyin pastda doimiy tugmalar chiqadi:
 - 🌤 Ob-havo · 🕐 Vaqt
 - 📋 Vazifalar · 📝 Yozuvlar
 - 💭 Iqtibos · 📊 Hisobot
-- 🔑 Parol qo'shish · ❓ Yordam
+- 🔑 Parol qo'shish · 🗂 Ma'lumotlarim
+- ❓ Yordam
 
 Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vaqt», «vazifalar»,
-«yozuvlar», «iqtibos», «hisobot», «parollar», «yordam»).
+«yozuvlar», «iqtibos», «hisobot», «parollar», «ma'lumotlarim», «yordam»).
 
 ## 📋 Vazifalar (inline tugmalar)
 
@@ -34,15 +35,41 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vaqt», «vaz
   bot tomonidan o'chirilishga harakat qilinadi, ro'yxatda parollar yashirin turadi
   (ko'rish uchun 👁 tugmasi, o'chirish uchun 🗑 tugmasi).
 - Parollar holat faylida (`GH_STATE_TOKEN` orqali xususiy repo'da yoki lokal
-  `bot-data.json`da) saqlanadi — repo albatta **xususiy** bo'lishi kerak.
+  `bot-data.json`da) **AES-256-GCM** bilan shifrlangan holda saqlanadi (`VAULT_KEY`
+  kaliti bilan) — repo albatta **xususiy** bo'lishi kerak. `VAULT_KEY` yo'qolsa,
+  eski parollarni ochib bo'lmaydi.
 
-## Kunlik rejim (Toshkent, UTC+5) — bot 24/7 ishlaydi
+## 🗂 Shaxsiy ma'lumotlar
+
+- Ism, telefon, manzil kabi shaxsiy ma'lumotlar SQLite bazasida shifrlangan holda
+  saqlanadi va umumiy holat bilan birga zaxiralanadi.
+- `/malumot Nomi: qiymat` — yangi ma'lumot qo'shish (xabar chatdan o'chiriladi).
+- `/malumot` (yoki «🗂 Ma'lumotlarim» tugmasi) — ro'yxatni ko'rish.
+- `/malumot_ochir N` — ro'yxatdagi N-raqamli ma'lumotni o'chirish.
+- AI shaxsiy ma'lumotlarni faqat `QWEN_API_KEY` sozlangan bo'lsa ko'radi; zaxira AI
+  xizmatiga (pollinations.ai) shaxsiy ma'lumotlar hech qachon yuborilmaydi.
+
+## Kirish va xavfsizlik
+
+- `BOT_PASSWORD` muhit o'zgaruvchisidan olinadi (standart parol yo'q). Render'da
+  alohida, uzun tasodifiy parol qo'ying.
+- `OWNER_CHAT_ID` berilsa, bot faqat shu Telegram ID egasiga xizmat qiladi (boshqa
+  foydalanuvchilar kira olmaydi, ularga eslatma/hisobot ham yuborilmaydi).
+- Kirish 24 soat davom etadi va deploy/restartdan keyin ham saqlanib qoladi; parol
+  almashtirilsa eski sessiyalar bekor bo'ladi.
+- Holatni o'qib bo'lmasa (GitHub vaqtincha ishlamasa), bot bo'sh holat bilan ishga
+  tushmaydi — xatolik beradi va hosting uni qayta ishga tushiradi. Saqlashlar navbat
+  bilan bajariladi (409/422 xatosida qayta uriniladi).
+
+## Kunlik rejim (Toshkent, UTC+5) — uyqu rejimi 23:00–06:00
 
 | Vaqt | Voqea |
 | --- | --- |
-| **Har daqiqada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). |
+| **Har 20 soniyada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). Yuborishda xatolik bo'lsa, keyingi urinishda qayta yuboriladi. |
+| **06:00** | 🌅 Uyg'onish: tashqi ping botni uyg'otadi, self-ping qayta ishga tushadi. |
 | **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar. Kechikish oynasi: 06:30–10:30. |
-| **23:00** | 🌙 To'liq kunlik hisobot: ob-havo (ertangi kun bilan), bugungi darslar va holati, eslatmalar, vazifalar (bugun bajarilganlari bilan), yozuvlar, ertangi darslar, jadval sinxron holati, 24/7 rejim. Kechikish oynasi: 23:00–23:50. |
+| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar. Kechikish oynasi: 23:00–23:50. |
+| **23:00–06:00** | 😴 Uyqu rejimi: self-ping to'xtaydi, bot va Render uxlaydi. Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi (eslatma yuborilgach uxlaydi). |
 
 Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
 
@@ -57,6 +84,7 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 - Eslatma yuborilganda «✅ Qabul qildim» tugmasi bilan chiroyli xabar keladi.
 - Eslatma matni va vaqti tekshiriladi; mavjud eslatmalar `lastFired` orqali kuniga bir marta yuboriladi (takror yuborilmaydi).
 - Kechikish oynasi (standart 60 daqiqa): bot vaqtincha o'chib qolgan bo'lsa ham, eslatma o'tkazib yuborilmaydi. Yarim tundan keyingi kechikish ham to'g'ri hisoblanadi (masalan, 23:55 eslatmasi 00:10 da yuborilishi mumkin).
+- **Tunda eslatma:** uyqu rejimida (23:00–06:00) rejalashtirilgan eslatma bo'lsa, bot o'sha tun uyg'oq qoladi va eslatmani o'z vaqtida yuboradi; eslatma chiqqach yana uxlaydi.
 
 ## Dars jadvali (SST-101)
 
@@ -65,7 +93,7 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 - `/bugun` — bugungi darslar, `/ertaga` — ertangi darslar.
 - AI jadval ma'lumotini **faqat savol jadvalga aloqador bo'lsa** (bugun/ertaga/indin/hozir,
   hafta kuni, «dars», «jadval», «hafta» va h.k.) oladi. Umumiy savollarda jadval qo'shilmaydi.
-- AI promptiga Toshkent sanasi/vaqti, shaxsiy eslatmalar/vazifalar/yozuvlar ham qo'shiladi.
+- AI promptiga Toshkent sanasi/vaqti qo'shiladi; shaxsiy eslatmalar/vazifalar/yozuvlar esa faqat `QWEN_API_KEY` sozlangan bo'lsa qo'shiladi.
 
 ## Ob-havo
 
@@ -77,7 +105,9 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | Nomi | Tavsif |
 | --- | --- |
 | `BOT_TOKEN` | Telegram bot tokeni (majburiy) |
-| `BOT_PASSWORD` | Botga kirish paroli (standart: `aix_917`) |
+| `BOT_PASSWORD` | Botga kirish paroli (majburiy) |
+| `OWNER_CHAT_ID` | Bot faqat shu Telegram ID'ga xizmat qiladi |
+| `VAULT_KEY` | Parollar seyfini shifrlash kaliti (uzun tasodifiy matn; yo'qotilsa, parollar ochilmaydi) |
 | `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). Berilmasa, zaxira AI xizmatidan foydalaniladi |
 | `QWEN_MODEL` | Qwen modeli (standart: `qwen-plus`) |
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
@@ -86,6 +116,8 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
 | `FULL_REPORT_TIME` | Kunlik hisobot vaqti (standart `23:00`) |
 | `REMINDER_CATCHUP_MINUTES` | Eslatma kechikish oynasi, daqiqada (standart `60`, maks. `240`) |
+| `NIGHT_FROM` | Uyqu rejimi boshi (standart `23:00`) |
+| `MORNING_FROM` | Uyqu rejimi oxiri / uyg'onish vaqti (standart `06:00`) |
 | `WEATHER_CITY` | Asosiy shahar (standart `Toshkent`) |
 | `WEATHER_ENABLED` | `0`/`false` bo'lsa ob-havo o'chiriladi |
 | `SST_SCHEDULE_URL` | SST jadval manbasi (standart yuqoridagi raw URL) |
@@ -113,33 +145,35 @@ npm install
 # .env faylini yarating:
 # BOT_TOKEN=...
 # BOT_PASSWORD=...
+# VAULT_KEY=...
 # QWEN_API_KEY=sk-...   (ixtiyoriy)
 npm run bot
 ```
 
-## Render'ga joylashtirish — 24/7 rejim
+## Render'ga joylashtirish — uyqu rejimi (23:00–06:00)
 
-- Runtime: Node
+- Runtime: Node (>= 22.13, `node:sqlite` uchun)
 - Build command: `npm install --omit=dev`
 - Start command: `npm start`
 - Health check path: `/`
-- Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `QWEN_API_KEY` (ixtiyoriy)
+- Environment variables: `BOT_TOKEN`, `BOT_PASSWORD`, `VAULT_KEY`, `OWNER_CHAT_ID`, `QWEN_API_KEY` (ixtiyoriy)
 
-Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot **24/7** ishlashi uchun
-3 qatlamli uyg'oq ushlash ishlatiladi:
+Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kunduzi
+(06:00–23:00 Toshkent) uyg'oq bo'lishi, tunda esa uxlashi uchun quyidagilar ishlatiladi:
 
-- **Self-ping (asosiy):** bot uyg'oq bo'lganda har 5 daqiqada o'zining `RENDER_EXTERNAL_URL` manzilini
-  ping qiladi (`SELF_PING_URL` yoki Render avtomatik beradigan `RENDER_EXTERNAL_URL`). Shu sababli uyg'ongan
-  bot keyin uxlab qolmaydi. Holatni ko'rish: `GET https://cslegend-ai-bot.onrender.com/status`.
-- **Tashqi pinger:** `cron-job.org` kabi xizmat **24/7, har 1–5 daqiqada**
-  `https://cslegend-ai-bot.onrender.com/` manzilini ping qilsa, bot uxlab qolgan bo'lsa ham darhol uyg'onadi.
-- **GitHub Actions:** `.github/workflows/keep-alive.yml` — `*/5 * * * *` (UTC), qo'shimcha zaxira.
-  (GitHub Actions cron ba'zan kechikadi, shuning uchun yagona pinger sifatida ishonib bo'lmaydi.)
-- Eslatmalar tunda ham ishlaydi: bot uxlamagani uchun 23:00–06:00 oralig'idagi eslatmalar ham
-  o'z vaqtida yetib boradi.
-- ⚠️ Render bepul planda har bir workspace'ga oyiga **750 soat** beriladi. Shu sababli `legend-ai-bot`
-  alohida (yangi) Render workspace'da, boshqa botlar esa eski workspace'da turadi. Bitta workspace'da
-  bir nechta uyg'oq xizmat bo'lsa, limit tugab, barcha xizmatlar oy oxirigacha to'xtatiladi.
+- **Self-ping:** bot uyg'oq bo'lganda har 5 daqiqada o'zining `RENDER_EXTERNAL_URL` manzilini ping qiladi
+  (`SELF_PING_URL` yoki Render avtomatik beradigan `RENDER_EXTERNAL_URL`). **23:00–06:00 da self-ping
+  to'xtaydi** — bot va Render uxlaydi. Agar tunda eslatma bo'lsa, u vaqtida yetib borishi uchun self-ping
+  davom etadi. Holat (ochiq, maxfiy ma'lumotsiz): `GET https://cslegend-ai-bot.onrender.com/status`
+  faqat `ok`, `startedAt`, `uptimeSec`, `now` maydonlarini qaytaradi.
+- **Tashqi pinger (uyg'otish uchun):** `cron-job.org` kabi xizmat **06:00–22:55 Toshkent** oralig'ida
+  (har 1–5 daqiqada) `https://cslegend-ai-bot.onrender.com/` manzilini ping qilsa, ertalab 06:00 da botni
+  uyg'otadi. ⚠️ Tunda ham ping qiladigan bo'lsa, bot uxlamaydi — rejimni **06:00–22:55** qilib qo'ying.
+- **GitHub Actions:** `.github/workflows/keep-alive.yml` — `*/5 1-17 * * *` (UTC) = 06:00–22:55 Toshkent.
+  Qo'shimcha zaxira (GitHub Actions cron ba'zan kechikadi, shuning uchun yagona pinger sifatida ishonib bo'lmaydi).
+- ⚠️ Render bepul planda har bir workspace'ga oyiga **750 soat** beriladi. `cslegend-ai-bot` alohida
+  (yangi) Render workspace'da, boshqa botlar esa eski workspace'da turadi. Uyqu rejimi tufayli sarf ~510
+  soat/oy bo'ladi — limitga yetib bormaydi. Boshqa botlarni yangi workspace'ga qo'shmang.
 - Eski `legend-ai-bot.onrender.com` manzili ishlatilmaydi (xizmat o'chirilgan); yangi manzil —
   `https://cslegend-ai-bot.onrender.com/`.
 
@@ -150,6 +184,7 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot **24
 - Vaqt/ob-havo: `/time`, `/weather [shahar]`, `/quote`
 - Vazifalar: `/todo [matn]`, `/done N`, `/del N` (tugmalar bilan ham boshqariladi)
 - Parollar: `/parollar` (seyf menyusi; qo'shish tugmalar orqali)
+- Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
 - Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
 - Eslatmalar: `/reminder [matn]`, `/reminders`
 - Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)
