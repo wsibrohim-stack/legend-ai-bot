@@ -10,10 +10,31 @@ Kirgandan keyin pastda doimiy tugmalar chiqadi:
 - 🌤 Ob-havo · 🕐 Vaqt
 - 📋 Vazifalar · 📝 Yozuvlar
 - 💭 Iqtibos · 📊 Hisobot
-- ❓ Yordam
+- 🔑 Parol qo'shish · ❓ Yordam
 
 Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vaqt», «vazifalar»,
-«yozuvlar», «iqtibos», «hisobot», «yordam»).
+«yozuvlar», «iqtibos», «hisobot», «parollar», «yordam»).
+
+## 📋 Vazifalar (inline tugmalar)
+
+- «📋 Vazifalar» bosilganda: **➕ Vazifa qo'shish** va **📋 Vazifalar ro'yxati (N ta)**.
+- Ro'yxatda barcha vazifalar raqam va holat belgisi bilan ko'rsatiladi; tagida shu
+  raqamli tugmalar chiqadi. Raqamli tugmani bosganda vazifa kartasi ochiladi:
+  **✅ Bajarildi** · **⏭ Qoldirildi** · **🏁 Tugatildi** · **🗑 O'chirish**.
+- Yangi vazifa qo'shilgach xabarda darhol **🗑 O'chirish** va **📋 Vazifani ochish** tugmalari chiqadi.
+- **🏁 Tugatilgan** vazifalar **48 soatdan so'ng avtomatik o'chiriladi** (har 20 soniyada
+  tekshiriladi; qolgan vaqt ro'yxat va kartada ko'rsatiladi).
+- Eski buyruqlar ham ishlaydi: `/todo`, `/todo matn`, `/done N`, `/del N`.
+
+## 🔐 Parollar seyfi
+
+- «🔑 Parol qo'shish» tugmasi (yoki `/parollar`):
+  **➕ Parol qo'shish** va **📋 Parollar ro'yxati**.
+- Qo'shishda avval **parol nomi (majburiy)**, so'ng **parol** kiritiladi. Parol xabari
+  bot tomonidan o'chirilishga harakat qilinadi, ro'yxatda parollar yashirin turadi
+  (ko'rish uchun 👁 tugmasi, o'chirish uchun 🗑 tugmasi).
+- Parollar holat faylida (`GH_STATE_TOKEN` orqali xususiy repo'da yoki lokal
+  `bot-data.json`da) saqlanadi — repo albatta **xususiy** bo'lishi kerak.
 
 ## Kunlik rejim (Toshkent, UTC+5)
 
@@ -70,7 +91,7 @@ Har bir chatga xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlan
 
 - Foydalanuvchi parol bilan kirganda avtomatik obunachi bo'ladi va bot uning chat ID'sini
   Render env'dagi `DIGEST_CHAT_IDS` ga o'zi yozib qo'yadi (qayta deploy/restartdan keyin ham saqlanadi).
-- Vazifalar, yozuvlar, eslatmalar, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
+- Vazifalar, yozuvlar, eslatmalar, parollar seyfi, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
   orqali GitHub'dagi xususiy repo'ga saqlanadi va bot ishga tushganda o'sha yerdan tiklanadi.
   Tokenlar berilmasa, ma'lumotlar faqat lokal `bot-data.json` faylida saqlanadi.
 
@@ -107,7 +128,8 @@ tashqi ping faqat **06:00–22:55 (Toshkent)** oralig'ida yuboriladi:
 - AI: `/ai <savol>`, `/cancel`
 - Jadval: `/bugun`, `/ertaga`
 - Vaqt/ob-havo: `/time`, `/weather [shahar]`, `/quote`
-- Vazifalar: `/todo [matn]`, `/done N`, `/del N`
+- Vazifalar: `/todo [matn]`, `/done N`, `/del N` (tugmalar bilan ham boshqariladi)
+- Parollar: `/parollar` (seyf menyusi; qo'shish tugmalar orqali)
 - Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
 - Eslatmalar: `/reminder [matn]`, `/reminders`
 - Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)

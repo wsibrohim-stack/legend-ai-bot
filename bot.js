@@ -118,6 +118,7 @@ const users = {};
 const todos = {};
 const notes = {};
 const reminders = {};
+const passwords = {};
 const gameSessions = {};
 const aiHistory = {};
 // Ertalabki xabar (digest) obunachilari: { [chatId]: { name, enabled, addedAt } }
@@ -155,7 +156,7 @@ function getReportRecipients() {
 }
 
 function collectState() {
-  return { todos, notes, reminders, subscribers, digestLog, scheduledLast };
+  return { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast };
 }
 
 function applyState(raw) {
@@ -163,6 +164,7 @@ function applyState(raw) {
     ['todos', todos],
     ['notes', notes],
     ['reminders', reminders],
+    ['passwords', passwords],
     ['subscribers', subscribers],
     ['digestLog', digestLog],
   ]) {
@@ -312,7 +314,7 @@ export async function saveStateNow() {
   await saveRemoteState();
 }
 
-export const store = { todos, notes, reminders, subscribers, digestLog, scheduledLast };
+export const store = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast };
 
 // Obunachilar ro'yxatini Render env'iga avtomatik yozish (qayta ishga tushganda yo'qolmasligi uchun)
 let subscriberSyncTimer = null;
@@ -393,6 +395,10 @@ function getUser(chatId) {
       waitingForTranslateLang: false,
       pendingTranslate: null,
       waitingForAI: false,
+      waitingForTodo: false,
+      waitingForVaultName: false,
+      waitingForVaultValue: false,
+      pendingVaultName: null,
     };
   }
   return users[key];
@@ -418,6 +424,10 @@ function resetWaitingStates(user) {
   user.waitingForTranslate = false;
   user.waitingForTranslateLang = false;
   user.pendingTranslate = null;
+  user.waitingForTodo = false;
+  user.waitingForVaultName = false;
+  user.waitingForVaultValue = false;
+  user.pendingVaultName = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +491,7 @@ function mainKeyboard() {
         [{ text: '🌤 Ob-havo' }, { text: '🕐 Vaqt' }],
         [{ text: '📋 Vazifalar' }, { text: '📝 Yozuvlar' }],
         [{ text: '💭 Iqtibos' }, { text: '📊 Hisobot' }],
-        [{ text: '❓ Yordam' }],
+        [{ text: "🔑 Parol qo'shish" }, { text: '❓ Yordam' }],
       ],
       resize_keyboard: true,
       is_persistent: true,
@@ -523,6 +533,11 @@ const TEXT_ROUTES = {
   yordam: 'help',
   yordamchi: 'help',
   help: 'help',
+  parollar: 'vault',
+  parol: 'vault',
+  'parol qoshish': 'vault',
+  'parol qo shish': 'vault',
+  vault: 'vault',
 };
 
 const WEATHER_TEXT_RE =
@@ -564,6 +579,39 @@ function command(regex, handler) {
       console.error(`Buyruq xatosi (${regex}):`, err);
     });
   });
+}
+
+async function safeAnswerCallback(query, text = '', showAlert = false) {
+  try {
+    const opts = {};
+    if (text) opts.text = String(text).slice(0, 190);
+    if (showAlert) opts.show_alert = true;
+    await bot.answerCallbackQuery(query.id, Object.keys(opts).length ? opts : undefined);
+  } catch {
+    // Callback eskirgan bo'lishi mumkin
+  }
+}
+
+async function editOrSendCallback(chatId, query, view) {
+  if (!view) return null;
+  const opts = { parse_mode: 'HTML' };
+  if (view.keyboard) opts.reply_markup = { inline_keyboard: view.keyboard };
+  const msg = query?.message;
+  if (msg && msg.message_id) {
+    try {
+      return await bot.editMessageText(view.text, {
+        chat_id: chatId,
+        message_id: msg.message_id,
+        ...opts,
+      });
+    } catch (err) {
+      const desc = String(
+        err?.response?.body?.description || err?.response?.description || err?.message || '',
+      );
+      if (desc.includes('message is not modified')) return null;
+    }
+  }
+  return sendMessage(chatId, view.text, view.keyboard ? { reply_markup: { inline_keyboard: view.keyboard } } : {});
 }
 
 // ---------------------------------------------------------------------------
@@ -1237,7 +1285,7 @@ Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-h
 
 🧰 <b>Pastdagi tugmalar:</b>
 • 🌤 Ob-havo · 🕐 Vaqt · 📋 Vazifalar · 📝 Yozuvlar
-• 💭 Iqtibos · 📊 Hisobot · ❓ Yordam
+• 💭 Iqtibos · 📊 Hisobot · 🔑 Parol qo'shish · ❓ Yordam
 
 📅 <b>Dars jadvali (SST-101):</b> /bugun · /ertaga
 «Ertaga qaysi darslarim bor?» deb yozsangiz, AI jadvalni SST jadvalidan olib javob beradi.
@@ -1294,25 +1342,372 @@ async function sendQuote(chatId) {
   );
 }
 
-async function sendTodoList(chatId) {
+// ---------------------------------------------------------------------------
+// Vazifalar: holatlar, inline ko'rinishlar va 48 soatlik avtomatik tozalash
+// ---------------------------------------------------------------------------
+export const TODO_STATUS_META = {
+  pending: { icon: '⬜', label: 'Kutilmoqda' },
+  done: { icon: '✅', label: 'Bajarildi' },
+  deferred: { icon: '⏭', label: 'Qoldirildi' },
+  finished: { icon: '🏁', label: 'Tugatildi' },
+};
+export const TODO_FINISHED_TTL_MS = 48 * 60 * 60 * 1000;
+
+export function todoStatus(task) {
+  if (!task) return 'pending';
+  if (task.status && TODO_STATUS_META[task.status]) return task.status;
+  return task.done ? 'done' : 'pending';
+}
+
+export function todoStatusMeta(task) {
+  return TODO_STATUS_META[todoStatus(task)] || TODO_STATUS_META.pending;
+}
+
+function nextNumericId(existing) {
+  let id = Date.now();
+  while (existing.some((x) => x && String(x.id) === String(id))) id += 1;
+  return id;
+}
+
+function ensureTodoIds(list) {
+  list.forEach((t, i) => {
+    if (t && !t.id) t.id = Date.now() + i + 1;
+  });
+}
+
+function findTodo(chatId, id) {
   const list = todos[chatId] || [];
-  if (!list.length) {
-    await sendWithMenu(
-      chatId,
-      "📋 <b>Vazifalar ro'yxati</b>\n\nHozircha vazifalar yo'q.\n\nQo'shish uchun: <code>/todo vazifa matni</code>",
-    );
-    return;
+  ensureTodoIds(list);
+  const index = list.findIndex((t) => t && String(t.id) === String(id));
+  if (index < 0) return null;
+  return { list, task: list[index], index };
+}
+
+export function addTodo(chatId, text) {
+  if (!todos[chatId]) todos[chatId] = [];
+  const list = todos[chatId];
+  const task = {
+    text: String(text).slice(0, 500),
+    done: false,
+    status: 'pending',
+    created_at: new Date().toISOString(),
+    id: nextNumericId(list),
+  };
+  list.push(task);
+  saveState();
+  return task;
+}
+
+export function setTodoStatus(chatId, id, status) {
+  const found = findTodo(chatId, id);
+  if (!found || !TODO_STATUS_META[status] || status === 'pending') return null;
+  const { task } = found;
+  const nowIso = new Date().toISOString();
+  if (status === 'done') {
+    task.done = true;
+    task.status = 'done';
+    task.done_at = nowIso;
+    delete task.deferred_at;
+    delete task.finished_at;
+  } else if (status === 'deferred') {
+    task.done = false;
+    task.status = 'deferred';
+    task.deferred_at = nowIso;
+    delete task.done_at;
+    delete task.finished_at;
+  } else if (status === 'finished') {
+    task.done = true;
+    task.status = 'finished';
+    task.done_at = nowIso;
+    task.finished_at = nowIso;
+    delete task.deferred_at;
   }
-  const pending = list.filter((t) => t && !t.done).length;
-  const rows = list
-    .map((t, i) => `${t.done ? '✅' : '⬜'} ${i + 1}. ${escapeHtml(t.text)}`)
-    .join('\n');
-  await sendWithMenu(
-    chatId,
-    `📋 <b>Vazifalar ro'yxati (${list.length} ta):</b>\n\n${rows}\n\n⬜ Bajarilmagan: <b>${pending} ta</b> · ✅ Bajarilgan: <b>${
-      list.length - pending
-    } ta</b>\n\n✏️ Yangi vazifa: <code>/todo matn</code>\n✅ Bajarildi: <code>/done N</code> · 🗑 O'chirish: <code>/del N</code>`,
+  saveState();
+  return task;
+}
+
+export function deleteTodoById(chatId, id) {
+  const found = findTodo(chatId, id);
+  if (!found) return null;
+  const [removed] = found.list.splice(found.index, 1);
+  saveState();
+  return removed;
+}
+
+/** 🏁 Tugatilgan vazifalarni 48 soatdan so'ng avtomatik o'chiradi. */
+export function cleanupExpiredTodos(nowMs = Date.now()) {
+  let removed = 0;
+  for (const [chatId, list] of Object.entries(todos)) {
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((t) => {
+      if (!t || todoStatus(t) !== 'finished') return true;
+      const ts = Date.parse(t.finished_at || t.done_at || '');
+      if (Number.isFinite(ts) && nowMs - ts >= TODO_FINISHED_TTL_MS) {
+        removed++;
+        return false;
+      }
+      return true;
+    });
+    if (kept.length !== list.length) todos[chatId] = kept;
+  }
+  if (removed > 0) saveState();
+  return removed;
+}
+
+function todoDeadlineLeft(task) {
+  if (todoStatus(task) !== 'finished') return '';
+  const ts = Date.parse(task.finished_at || task.done_at || '');
+  if (!Number.isFinite(ts)) return '';
+  const left = ts + TODO_FINISHED_TTL_MS - Date.now();
+  if (left <= 0) return "o'chirilmoqda";
+  const totalMin = Math.ceil(left / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h > 0 ? `${h} soat ${m} daq` : `${m} daq`;
+}
+
+function shortText(value, max = 90) {
+  const s = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+export function todoMenuView(chatId) {
+  const list = todos[chatId] || [];
+  const pendingCount = list.filter((t) => t && !t.done).length;
+  const text = [
+    '📋 <b>VAZIFALAR</b>',
+    '',
+    `<blockquote>📌 Jami: <b>${list.length} ta</b>\n⏳ Bajarilmagan: <b>${pendingCount} ta</b> · ✅ Bajarilgan: <b>${list.length - pendingCount} ta</b></blockquote>`,
+    '',
+    'Kerakli bo\'limni tanlang:',
+  ].join('\n');
+  const keyboard = [
+    [{ text: "➕ Vazifa qo'shish", callback_data: 'todo:add' }],
+    [{ text: `📋 Vazifalar ro'yxati (${list.length} ta)`, callback_data: 'todo:list' }],
+  ];
+  return { text, keyboard };
+}
+
+export function todoListView(chatId) {
+  const list = (todos[chatId] || []).filter(Boolean);
+  ensureTodoIds(list);
+  if (!list.length) {
+    return {
+      text: "📋 <b>VAZIFALAR RO'YXATI</b>\n\n<blockquote>▫️ Hozircha vazifalar yo'q.\n➕ Yangi vazifa qo'shish uchun tugmani bosing.</blockquote>",
+      keyboard: [[{ text: "➕ Vazifa qo'shish", callback_data: 'todo:add' }]],
+    };
+  }
+  const counts = { pending: 0, done: 0, deferred: 0, finished: 0 };
+  list.forEach((t) => {
+    counts[todoStatus(t)]++;
+  });
+  const maxShown = 20;
+  const shown = list.slice(0, maxShown);
+  const lines = [];
+  lines.push(`📋 <b>BARCHA VAZIFALAR</b> · <i>${list.length} ta</i>`);
+  lines.push('');
+  lines.push(
+    `<blockquote>⬜ Kutilmoqda: <b>${counts.pending} ta</b> · ✅ Bajarildi: <b>${counts.done} ta</b>\n` +
+      `⏭ Qoldirildi: <b>${counts.deferred} ta</b> · 🏁 Tugatildi: <b>${counts.finished} ta</b></blockquote>`,
   );
+  lines.push('');
+  shown.forEach((t, i) => {
+    const meta = todoStatusMeta(t);
+    const left = todoDeadlineLeft(t);
+    const suffix = left ? ` <i>(${escapeHtml(left)})</i>` : '';
+    lines.push(`${meta.icon} <b>${i + 1}.</b> ${escapeHtml(shortText(t.text, 80))}${suffix}`);
+  });
+  if (list.length > maxShown) lines.push(`<i>… yana ${list.length - maxShown} ta</i>`);
+  lines.push('', '👇 <i>Vazifani tanlash uchun raqamli tugmani bosing:</i>');
+  const buttons = shown.map((t, i) => ({
+    text: String(i + 1),
+    callback_data: `todo:open:${t.id}`,
+  }));
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += 5) rows.push(buttons.slice(i, i + 5));
+  rows.push([{ text: "➕ Vazifa qo'shish", callback_data: 'todo:add' }]);
+  return { text: lines.join('\n'), keyboard: rows };
+}
+
+export function todoDetailView(chatId, id) {
+  const found = findTodo(chatId, id);
+  if (!found) return null;
+  const { task, index } = found;
+  const status = todoStatus(task);
+  const meta = TODO_STATUS_META[status];
+  const lines = [];
+  lines.push(`📋 <b>VAZIFA #${index + 1}</b>`);
+  lines.push('');
+  lines.push(`<blockquote>${meta.icon} ${escapeHtml(shortText(task.text, 500))}</blockquote>`);
+  lines.push('');
+  lines.push(`📌 <b>Holati:</b> ${meta.icon} ${meta.label}`);
+  if (status === 'finished') {
+    const left = todoDeadlineLeft(task);
+    if (left) lines.push(`⏳ <i>48 soatdan so'ng avtomatik o'chiriladi (${escapeHtml(left)} qoldi)</i>`);
+  }
+  lines.push('', "<i>Holatni o'zgartirish uchun tugmani bosing:</i>");
+  const keyboard = [
+    [
+      { text: '✅ Bajarildi', callback_data: `todo:set:${task.id}:done` },
+      { text: '⏭ Qoldirildi', callback_data: `todo:set:${task.id}:deferred` },
+    ],
+    [{ text: '🏁 Tugatildi', callback_data: `todo:set:${task.id}:finished` }],
+    [{ text: "🗑 O'chirish", callback_data: `todo:del:${task.id}` }],
+    [{ text: "◀️ Ro'yxatga qaytish", callback_data: 'todo:list' }],
+  ];
+  return { text: lines.join('\n'), keyboard };
+}
+
+function todoAddedView(task) {
+  const text = [
+    "✅ <b>Vazifa qo'shildi!</b>",
+    '',
+    `<blockquote>📝 ${escapeHtml(shortText(task.text, 500))}</blockquote>`,
+    '',
+    "<i>O'chirish yoki holatini o'zgartirish uchun tugmalardan foydalaning.</i>",
+  ].join('\n');
+  const keyboard = [
+    [
+      { text: '📋 Vazifani ochish', callback_data: `todo:open:${task.id}` },
+      { text: "🗑 O'chirish", callback_data: `todo:del:${task.id}` },
+    ],
+  ];
+  return { text, keyboard };
+}
+
+async function sendTodoMenu(chatId) {
+  const view = todoMenuView(chatId);
+  await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+}
+
+async function sendTodoList(chatId) {
+  return sendTodoMenu(chatId);
+}
+
+// ---------------------------------------------------------------------------
+// Parollar (shaxsiy seyf): nom majburiy, so'ng parol kiritiladi
+// ---------------------------------------------------------------------------
+function ensurePasswordIds(list) {
+  list.forEach((p, i) => {
+    if (p && !p.id) p.id = Date.now() + i + 1;
+  });
+}
+
+function findPassword(chatId, id) {
+  const list = passwords[chatId] || [];
+  ensurePasswordIds(list);
+  const index = list.findIndex((p) => p && String(p.id) === String(id));
+  if (index < 0) return null;
+  return { list, entry: list[index], index };
+}
+
+export function addPassword(chatId, name, secret) {
+  if (!passwords[chatId]) passwords[chatId] = [];
+  const list = passwords[chatId];
+  const entry = {
+    name: String(name).slice(0, 100),
+    secret: String(secret).slice(0, 500),
+    created_at: new Date().toISOString(),
+    id: nextNumericId(list),
+  };
+  list.push(entry);
+  saveState();
+  return entry;
+}
+
+export function deletePassword(chatId, id) {
+  const found = findPassword(chatId, id);
+  if (!found) return null;
+  const [removed] = found.list.splice(found.index, 1);
+  saveState();
+  return removed;
+}
+
+function vaultDate(iso) {
+  const s = String(iso || '').replace('T', ' ').slice(0, 16);
+  return s || '—';
+}
+
+export function vaultMenuView(chatId) {
+  const list = passwords[chatId] || [];
+  const text = [
+    '🔐 <b>PAROLLAR SEYFI</b>',
+    '',
+    `<blockquote>🔑 Saqlangan parollar: <b>${list.length} ta</b>\n🛡 Faqat siz ko'rasiz — parollar boshqa birovga ko'rinmaydi.</blockquote>`,
+    '',
+    'Kerakli amalni tanlang:',
+  ].join('\n');
+  const keyboard = [
+    [{ text: "➕ Parol qo'shish", callback_data: 'vault:add' }],
+    [{ text: `📋 Parollar ro'yxati (${list.length} ta)`, callback_data: 'vault:list' }],
+  ];
+  return { text, keyboard };
+}
+
+export function vaultListView(chatId) {
+  const list = (passwords[chatId] || []).filter(Boolean);
+  ensurePasswordIds(list);
+  if (!list.length) {
+    return {
+      text: "🔐 <b>PAROLLAR RO'YXATI</b>\n\n<blockquote>▫️ Hozircha parollar yo'q.\n➕ Yangi parol qo'shish uchun tugmani bosing.</blockquote>",
+      keyboard: [[{ text: "➕ Parol qo'shish", callback_data: 'vault:add' }]],
+    };
+  }
+  const maxShown = 20;
+  const shown = list.slice(0, maxShown);
+  const lines = [`🔐 <b>PAROLLAR RO'YXATI</b> · <i>${list.length} ta</i>`, ''];
+  shown.forEach((p, i) => {
+    lines.push(`🔑 <b>${i + 1}.</b> ${escapeHtml(p.name)} <i>· ${escapeHtml(vaultDate(p.created_at))}</i>`);
+  });
+  if (list.length > maxShown) lines.push(`<i>… yana ${list.length - maxShown} ta</i>`);
+  lines.push('', "👁 Ko'rish uchun nomni bosing, 🗑 — o'chirish.");
+  const rows = shown.map((p) => [
+    { text: `👁 ${shortText(p.name, 24)}`, callback_data: `vault:show:${p.id}` },
+    { text: '🗑', callback_data: `vault:del:${p.id}` },
+  ]);
+  rows.push([{ text: "➕ Parol qo'shish", callback_data: 'vault:add' }]);
+  return { text: lines.join('\n'), keyboard: rows };
+}
+
+export function vaultDetailView(chatId, id) {
+  const found = findPassword(chatId, id);
+  if (!found) return null;
+  const { entry } = found;
+  const text = [
+    `🔐 <b>${escapeHtml(entry.name)}</b>`,
+    '',
+    `<blockquote>🔒 <code>${escapeHtml(entry.secret)}</code></blockquote>`,
+    '',
+    `📅 Qo'shilgan: <i>${escapeHtml(vaultDate(entry.created_at))}</i>`,
+  ].join('\n');
+  const keyboard = [
+    [{ text: "🗑 O'chirish", callback_data: `vault:del:${entry.id}` }],
+    [{ text: "◀️ Parollar ro'yxati", callback_data: 'vault:list' }],
+  ];
+  return { text, keyboard };
+}
+
+function vaultAddedView(entry) {
+  const text = [
+    "✅ <b>Parol saqlandi!</b>",
+    '',
+    `<blockquote>🔐 <b>${escapeHtml(entry.name)}</b>\n🔒 Parol yashirin holda saqlandi.</blockquote>`,
+    '',
+    "Ko'rish uchun «👁 Ko'rsatish» tugmasini bosing.",
+  ].join('\n');
+  const keyboard = [
+    [
+      { text: "👁 Ko'rsatish", callback_data: `vault:show:${entry.id}` },
+      { text: "🗑 O'chirish", callback_data: `vault:del:${entry.id}` },
+    ],
+    [{ text: "📋 Parollar ro'yxati", callback_data: 'vault:list' }],
+  ];
+  return { text, keyboard };
+}
+
+async function sendVaultMenu(chatId) {
+  const view = vaultMenuView(chatId);
+  await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
 }
 
 async function sendNotesList(chatId) {
@@ -1336,55 +1731,57 @@ async function sendNotesList(chatId) {
   );
 }
 
+export function buildHelpText() {
+  return [
+    '📖 <b>YORDAM MARKAZI</b>',
+    '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄',
+    '',
+    "<blockquote>🤖 Men LEGEND AI — shaxsiy yordamchingizman.\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
+    '',
+    '🧭 <b>PASTKI TUGMALAR</b>',
+    '🌤 <b>Ob-havo</b> — Toshkent ob-havosi va ertangi prognoz',
+    '🕐 <b>Vaqt</b> — hozirgi vaqt (Toshkent)',
+    "📋 <b>Vazifalar</b> — qo'shish, ro'yxat va holatni o'zgartirish",
+    '📝 <b>Yozuvlar</b> — barcha yozuvlaringiz',
+    '💭 <b>Iqtibos</b> — kunlik motivatsion iqtibos',
+    '📊 <b>Hisobot</b> — chiroyli kunlik hisobot',
+    '🔑 <b>Parol qo\'shish</b> — parollarni yashirin saqlash',
+    '❓ <b>Yordam</b> — shu yo\'riqnoma',
+    '',
+    '📋 <b>VAZIFALAR</b>',
+    "• «📋 Vazifalar» → <b>➕ Vazifa qo'shish</b> yoki <b>📋 Vazifalar ro'yxati</b>",
+    '• Raqamli tugmani bosing va holatni tanlang:',
+    '  <b>✅ Bajarildi</b> · <b>⏭ Qoldirildi</b> · <b>🏁 Tugatildi</b> · <b>🗑 O\'chirish</b>',
+    "• 🏁 Tugatilgan vazifalar <b>48 soatdan so'ng</b> avtomatik o'chiriladi",
+    '• Buyruqlar: <code>/todo matn</code> · <code>/done N</code> · <code>/del N</code>',
+    '',
+    '📅 <b>DARS JADVALI (SST-101)</b>',
+    '• <code>/bugun</code> — bugungi darslar',
+    '• <code>/ertaga</code> — ertangi darslar',
+    '• AI ga «Ertaga qaysi darslarim bor?» deb yozing',
+    '',
+    '📝 <b>YOZUVLAR VA ESLATMALAR</b>',
+    '• <code>/note [matn]</code> · <code>/notes</code> · <code>/delnote N</code>',
+    '• <code>/reminder [matn]</code> · <code>/reminders</code>',
+    '',
+    '⏰ <b>AVTOMATIK XABARLAR</b>',
+    `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
+    `📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
+    '• <code>/digest on | off</code> · <code>/hisobot on | off</code>',
+    `🌙 Uyqu rejimi: <b>${NIGHT_FROM}–${MORNING_FROM}</b> — tunda yozilgan xabarlar ertalab javob oladi`,
+    '',
+    '🧮 <b>BOSHQA BUYRUQLAR</b>',
+    '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
+    '• <code>/time</code> · <code>/weather [shahar]</code> · <code>/quote</code>',
+    '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
+    '• <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
+    '',
+    "<blockquote>💡 Maslahat: shunchaki savolingizni yozing — AI darhol javob beradi.</blockquote>",
+  ].join('\n');
+}
+
 async function sendHelp(chatId) {
-  const helpMessage = `
-📚 <b>Yordam — barcha buyruqlar</b>
-
-🤖 <b>AI:</b>
-• /ai &lt;savol&gt; — AI bilan suhbat (shunchaki xabar yozsangiz ham bo'ladi)
-• /cancel — joriy rejimni bekor qilish
-
-📅 <b>Dars jadvali (SST-101):</b>
-• /bugun — bugungi darslar
-• /ertaga — ertangi darslar
-• AI ga «Ertaga qaysi darslarim bor?» deb yozing — jadvalni SST jadvalidan olib javob beradi
-
-⏰ <b>Vaqt va ob-havo:</b>
-• /time — hozirgi vaqt
-• /weather &lt;shahar&gt; — ob-havo
-• /quote — motivatsion iqtibos
-
-📝 <b>Vazifalar, yozuvlar va eslatmalar:</b>
-• /todo — vazifalar ro'yxati
-• /todo &lt;matn&gt; — vazifa qo'shish
-• /done &lt;raqam&gt; — bajarilgan deb belgilash
-• /del &lt;raqam&gt; — vazifani o'chirish
-• /note [matn] — yozuv qo'shish
-• /notes — barcha yozuvlar
-• /delnote &lt;raqam&gt; — yozuvni o'chirish
-• /reminder [matn] — eslatma qo'yish (har kuni belgilangan vaqtda)
-• /reminders — barcha eslatmalar
-• /digest [on|off] — ertalabki xabarni ko'rish / obuna
-• /hisobot [on|off] — kunlik hisobotni ko'rish / obuna (/report ham)
-
-🧮 <b>Hisoblash va tarjima:</b>
-• /calc [ifoda] — kalkulyator
-• /translate — tarjimon (uz/en/ru)
-• /password — tasodifiy parol
-
-🎲 <b>Qiziqarli:</b>
-• /random — tasodifiy son
-• /game — raqamni topish o'yini
-
-📊 <b>Boshqa:</b>
-• /stats — bot statistikasi
-• /logout — chiqish
-
-🌅 <b>Har kuni ${MORNING_LABEL}</b> — ertalabki xabar: ob-havo, bugungi darslar, eslatmalar, vazifalar.
-📊 <b>Har kuni ${REPORT_LABEL}</b> — to'liq kunlik hisobot.
-🌙 <b>Uyqu rejimi:</b> ${NIGHT_FROM}–${MORNING_FROM} (Toshkent) — tunda yozilgan xabarlarga ertalab javob beriladi.
-  `.trim();
-  await sendWithMenu(chatId, helpMessage);
+  await sendWithMenu(chatId, buildHelpText());
 }
 
 export async function sendDigest(chatId, arg = '', msg = null) {
@@ -1481,6 +1878,7 @@ async function handleMenuRoute(chatId, route, msg = null) {
   if (route === 'notes') return sendNotesList(chatId);
   if (route === 'quote') return sendQuote(chatId);
   if (route === 'report') return sendReport(chatId, '', msg);
+  if (route === 'vault') return sendVaultMenu(chatId);
   if (route === 'help') return sendHelp(chatId);
 }
 
@@ -1586,6 +1984,59 @@ Qayta urinish uchun /start yuboring.
       // Autentifikatsiya tekshiruvi
       if (!isAuthenticated(chatId)) {
         await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+        return;
+      }
+
+      // Yangi vazifa qo'shish rejimi (➕ Vazifa qo'shish tugmasi)
+      if (user.waitingForTodo) {
+        user.waitingForTodo = false;
+        const item = addTodo(chatId, text);
+        const view = todoAddedView(item);
+        await sendMessage(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+        return;
+      }
+
+      // Parol nomi kiritish rejimi (majburiy)
+      if (user.waitingForVaultName) {
+        const name = text.trim().slice(0, 100);
+        if (!name) {
+          await sendMessage(chatId, "⚠️ Parol nomi majburiy! Iltimos, nom yozing:");
+          return;
+        }
+        user.waitingForVaultName = false;
+        user.pendingVaultName = name;
+        user.waitingForVaultValue = true;
+        await sendMessage(
+          chatId,
+          `🔐 <b>${escapeHtml(name)}</b>\n\n2️⃣ Endi <b>parolni</b> yozing:\n\n<i>Xavfsizlik uchun parolingizni ko'rsatib yubormang.</i>`,
+          {
+            reply_markup: {
+              inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'vault:cancel' }]],
+            },
+          },
+        );
+        return;
+      }
+
+      // Parol qiymatini saqlash rejimi
+      if (user.waitingForVaultValue) {
+        const rawSecret = typeof msg.text === 'string' ? msg.text : text;
+        const secret = rawSecret.trim() ? rawSecret : '';
+        const name = user.pendingVaultName || 'Parol';
+        if (!secret) {
+          await sendMessage(chatId, '⚠️ Parol bo\'sh bo\'lishi mumkin emas. Qayta kiriting:');
+          return;
+        }
+        user.waitingForVaultValue = false;
+        user.pendingVaultName = null;
+        const entry = addPassword(chatId, name, secret);
+        try {
+          await bot.deleteMessage(chatId, msg.message_id);
+        } catch {
+          // O'chirib bo'lmasa ham davom etamiz
+        }
+        const view = vaultAddedView(entry);
+        await sendMessage(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
         return;
       }
 
@@ -1779,6 +2230,148 @@ Yangi o'yin uchun /game yuboring.
     }
   });
 
+  // Inline tugmalar (vazifalar va parollar seyfi)
+  bot.on('callback_query', async (query) => {
+    const data = String(query?.data || '');
+    const chatId = String(query?.message?.chat?.id ?? query?.from?.id ?? '');
+    try {
+      if (!chatId) {
+        await safeAnswerCallback(query);
+        return;
+      }
+      if (!isAuthenticated(chatId)) {
+        await safeAnswerCallback(query, "🔐 Avval /start yuborib parolni kiriting.", true);
+        return;
+      }
+      const user = getUser(chatId);
+
+      if (data.startsWith('todo:')) {
+        const [, action, arg1, arg2] = data.split(':');
+
+        if (action === 'menu') {
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, todoMenuView(chatId));
+          return;
+        }
+        if (action === 'add') {
+          resetWaitingStates(user);
+          user.waitingForTodo = true;
+          await safeAnswerCallback(query);
+          await sendMessage(
+            chatId,
+            "📝 <b>YANGI VAZIFA</b>\n\n<blockquote>Vazifa nomini yozing:\n<i>Masalan: Matematika vazifasini bajarish</i></blockquote>",
+            {
+              reply_markup: {
+                inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'todo:addcancel' }]],
+              },
+            },
+          );
+          return;
+        }
+        if (action === 'addcancel') {
+          user.waitingForTodo = false;
+          await safeAnswerCallback(query, 'Bekor qilindi');
+          await editOrSendCallback(chatId, query, todoMenuView(chatId));
+          return;
+        }
+        if (action === 'list') {
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, todoListView(chatId));
+          return;
+        }
+        if (action === 'open') {
+          const view = todoDetailView(chatId, arg1);
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, view || todoListView(chatId));
+          return;
+        }
+        if (action === 'set') {
+          const task = setTodoStatus(chatId, arg1, arg2);
+          if (!task) {
+            await safeAnswerCallback(query, '⚠️ Vazifa topilmadi');
+            await editOrSendCallback(chatId, query, todoListView(chatId));
+            return;
+          }
+          const meta = todoStatusMeta(task);
+          await safeAnswerCallback(query, `${meta.icon} ${meta.label}`);
+          await editOrSendCallback(chatId, query, todoDetailView(chatId, task.id) || todoListView(chatId));
+          return;
+        }
+        if (action === 'del') {
+          const removed = deleteTodoById(chatId, arg1);
+          await safeAnswerCallback(query, removed ? "🗑 O'chirildi" : '⚠️ Vazifa topilmadi');
+          const listView = todoListView(chatId);
+          if (removed) {
+            await editOrSendCallback(chatId, query, {
+              text: `🗑 <b>Vazifa o'chirildi</b>\n\n<blockquote><s>${escapeHtml(shortText(removed.text, 140))}</s></blockquote>\n\n${listView.text}`,
+              keyboard: listView.keyboard,
+            });
+          } else {
+            await editOrSendCallback(chatId, query, listView);
+          }
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
+      if (data.startsWith('vault:')) {
+        const [, action, arg1] = data.split(':');
+
+        if (action === 'menu') {
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, vaultMenuView(chatId));
+          return;
+        }
+        if (action === 'add') {
+          resetWaitingStates(user);
+          user.waitingForVaultName = true;
+          await safeAnswerCallback(query);
+          await sendMessage(
+            chatId,
+            "🔐 <b>YANGI PAROL</b>\n\n<blockquote>1️⃣ <b>Parol nomi</b> (majburiy) — masalan: <i>Instagram</i>, <i>Gmail</i>, <i>Bank</i>\n\nNomni yozing:</blockquote>",
+            {
+              reply_markup: {
+                inline_keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'vault:cancel' }]],
+              },
+            },
+          );
+          return;
+        }
+        if (action === 'cancel') {
+          resetWaitingStates(user);
+          await safeAnswerCallback(query, 'Bekor qilindi');
+          await editOrSendCallback(chatId, query, vaultMenuView(chatId));
+          return;
+        }
+        if (action === 'list') {
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, vaultListView(chatId));
+          return;
+        }
+        if (action === 'show') {
+          const view = vaultDetailView(chatId, arg1);
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, view || vaultListView(chatId));
+          return;
+        }
+        if (action === 'del') {
+          const removed = deletePassword(chatId, arg1);
+          await safeAnswerCallback(query, removed ? "🗑 O'chirildi" : '⚠️ Parol topilmadi');
+          await editOrSendCallback(chatId, query, vaultListView(chatId));
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
+      await safeAnswerCallback(query);
+    } catch (err) {
+      console.error('Callback query xatosi:', err);
+      await safeAnswerCallback(query);
+    }
+  });
+
   // /ai [savol]
   command(/^\/ai(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
     const chatId = String(msg.chat.id);
@@ -1869,50 +2462,13 @@ To'xtatish uchun /cancel yuboring.
 
     const task = (match?.[1] || '').trim();
     if (task) {
-      if (!todos[chatId]) todos[chatId] = [];
-      todos[chatId].push({ text: task, done: false, id: Date.now() });
-      saveState();
-      await sendMessage(
-        chatId,
-        `
-✅ <b>Vazifa qo'shildi!</b>
-
-📝 ${escapeHtml(task)}
-
-Barcha vazifalarni ko'rish uchun /todo yuboring.
-        `.trim(),
-      );
+      const item = addTodo(chatId, task);
+      const view = todoAddedView(item);
+      await sendMessage(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
       return;
     }
 
-    if (!todos[chatId] || todos[chatId].length === 0) {
-      await sendMessage(
-        chatId,
-        `
-📋 <b>Vazifalar ro'yxati</b>
-
-Hozircha vazifalar yo'q.
-
-Vazifa qo'shish uchun: <code>/todo vazifa matni</code>
-        `.trim(),
-      );
-      return;
-    }
-
-    const todoList = todos[chatId]
-      .map((t, i) => `${t.done ? '✅' : '⬜'} ${i + 1}. ${escapeHtml(t.text)}`)
-      .join('\n');
-
-    await sendMessage(
-      chatId,
-      `
-📋 <b>Vazifalar ro'yxati (${todos[chatId].length} ta):</b>
-
-${todoList}
-
-✏️ Yangi vazifa: <code>/todo vazifa matni</code>
-      `.trim(),
-    );
+    await sendTodoMenu(chatId);
   });
 
   // /note [matn]
@@ -2020,15 +2576,14 @@ ${reminderList}
       return;
     }
     const list = todos[chatId] || [];
+    ensureTodoIds(list);
     const index = Number(match?.[1]) - 1;
     if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
       await sendMessage(chatId, "❌ Vazifa raqamini to'g'ri kiriting. Ro'yxat: /todo");
       return;
     }
-    list[index].done = true;
-    list[index].done_at = new Date().toISOString();
-    saveState();
-    await sendMessage(chatId, `✅ Bajarildi: <b>${escapeHtml(list[index].text)}</b>`);
+    const task = setTodoStatus(chatId, list[index].id, 'done');
+    await sendMessage(chatId, `✅ Bajarildi: <b>${escapeHtml(task?.text || '')}</b>`);
   });
 
   // /del <raqam> - vazifani o'chirish
@@ -2039,14 +2594,14 @@ ${reminderList}
       return;
     }
     const list = todos[chatId] || [];
+    ensureTodoIds(list);
     const index = Number(match?.[1]) - 1;
     if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
       await sendMessage(chatId, "❌ Vazifa raqamini to'g'ri kiriting. Ro'yxat: /todo");
       return;
     }
-    const [removed] = list.splice(index, 1);
-    saveState();
-    await sendMessage(chatId, `🗑 O'chirildi: <b>${escapeHtml(removed.text)}</b>`);
+    const removed = deleteTodoById(chatId, list[index].id);
+    await sendMessage(chatId, `🗑 O'chirildi: <b>${escapeHtml(removed?.text || '')}</b>`);
   });
 
   // /digest [on|off] - ertalabki xabar (06:30)
@@ -2357,6 +2912,12 @@ async function processScheduledMessages(now) {
 function startReminderLoop() {
   const check = async () => {
     const now = tashkentParts();
+
+    // 0) 🏁 Tugatilgan vazifalarni 48 soatdan so'ng avtomatik o'chirish
+    const expired = cleanupExpiredTodos();
+    if (expired > 0) {
+      console.log(`🧹 Muddati o'tgan ${expired} ta tugatilgan vazifa avtomatik o'chirildi`);
+    }
 
     // 1) Oddiy eslatmalar (har kuni belgilangan vaqtda)
     for (const [chatId, list] of Object.entries(reminders)) {
