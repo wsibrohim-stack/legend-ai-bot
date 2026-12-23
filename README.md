@@ -168,8 +168,15 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
   to'xtaydi** — bot va Render uxlaydi. Agar tunda eslatma bo'lsa, u vaqtida yetib borishi uchun self-ping
   davom etadi. Holat (ochiq, maxfiy ma'lumotsiz): `GET https://cslegend-ai-bot.onrender.com/status`
   faqat `ok`, `startedAt`, `uptimeSec`, `now` maydonlarini qaytaradi.
+- **Tungi polling:** 23:00–06:00 da tunda eslatma bo'lmasa Telegram polling ham to'xtatiladi (tashqi
+  trafik qolmaydi, Railway/Render haqiqatan uxlaydi); ertalab 06:00 da yoki tashqi ping bilan qayta
+  ishga tushganda polling avtomatik davom etadi.
+- **Railway (asosiy hosting, 2026-12-23 dan):** `https://cslegend-ai-bot-production.up.railway.app/`
+  (health: `/status`). Railway Free'da tashqi trafik bo'lmasa konteyner 5–10 daqiqada uxlaydi;
+  tunda polling ham to'xtagani uchun bot haqiqatan uxlaydi. Render xizmati zaxira sifatida saqlanadi
+  (hozircha to'xtatilgan).
 - **Tashqi pinger (uyg'otish uchun):** `cron-job.org` kabi xizmat **06:00–22:55 Toshkent** oralig'ida
-  (har 1–5 daqiqada) `https://cslegend-ai-bot.onrender.com/` manzilini ping qilsa, ertalab 06:00 da botni
+  (har 1–5 daqiqada) `https://cslegend-ai-bot-production.up.railway.app/` manzilini ping qilsa, ertalab 06:00 da botni
   uyg'otadi. ⚠️ Tunda ham ping qiladigan bo'lsa, bot uxlamaydi — rejimni **06:00–22:55** qilib qo'ying.
 - **GitHub Actions:** `.github/workflows/keep-alive.yml` — `*/5 1-17 * * *` (UTC) = 06:00–22:55 Toshkent.
   Qo'shimcha zaxira (GitHub Actions cron ba'zan kechikadi, shuning uchun yagona pinger sifatida ishonib bo'lmaydi).

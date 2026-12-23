@@ -2,8 +2,8 @@ name: Keep alive (kunduzgi rejim)
 
 on:
   schedule:
-    # Toshkent (UTC+5): 06:00–22:55 oralig'ida har 5 daqiqada Render health endpointga ping.
-    # 23:00–06:00 uyqu rejimida ping yuborilmaydi — bot va Render uxlaydi.
+    # Toshkent (UTC+5): 06:00–22:55 oralig'ida har 5 daqiqada Railway health endpointga ping.
+    # 23:00–06:00 uyqu rejimida ping yuborilmaydi — bot va hosting uxlaydi.
     # UTC 01:00–17:55 = Toshkent 06:00–22:55.
     - cron: '*/5 1-17 * * *'
   workflow_dispatch:
@@ -13,4 +13,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping bot health endpoint
-        run: curl -fsS --max-time 60 --retry 2 https://cslegend-ai-bot.onrender.com/ || true
+        run: curl -fsS --max-time 60 --retry 2 https://cslegend-ai-bot-production.up.railway.app/ || true

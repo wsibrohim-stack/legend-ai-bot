@@ -3322,6 +3322,10 @@ function startReminderLoop() {
 
     // 2) Ertalabki xabar (06:30) va kunlik hisobot (23:00), catch-up bilan
     await processScheduledMessages(now);
+
+    // 3) Uyqu rejimida (tunda eslatma bo'lmasa) Telegram pollingni to'xtatish —
+    //    Railway/Render tashqi trafikni to'xtatib, haqiqatan uxlashi uchun.
+    await syncSleepPolling(now);
   };
 
   let busy = false; // bir eslatma ikki marta ketmasligi uchun
@@ -3340,6 +3344,39 @@ const healthStats = {
   pingCount: 0,
 };
 let selfPingTimer = null;
+let pollingPaused = false;
+let pollingBusy = false;
+
+// Uyqu rejimida tunda eslatma bo'lmasa, Telegram pollingni ham to'xtatamiz.
+// Shu tufayli Railway (outbound trafik bo'lmasa uxlaydi) va Render uxlab qoladi;
+// ertalab 06:00 da yoki tashqi ping bilan qayta ishga tushganda polling davom etadi.
+async function syncSleepPolling(now = tashkentParts()) {
+  if (!bot || pollingBusy) return;
+  const shouldRun = shouldSelfPing(now);
+  if (!shouldRun && !pollingPaused) {
+    pollingBusy = true;
+    try {
+      await bot.stopPolling({ cancel: true });
+      pollingPaused = true;
+      console.log(`🌙 Uyqu rejimi (${SLEEP_LABEL}–${WAKE_LABEL}): Telegram polling to'xtatildi`);
+    } catch (err) {
+      console.error("Polling to'xtatish xatosi:", err.message);
+    } finally {
+      pollingBusy = false;
+    }
+  } else if (shouldRun && pollingPaused) {
+    pollingBusy = true;
+    try {
+      bot.startPolling();
+      pollingPaused = false;
+      console.log('🌅 Uyqu rejimi tugadi: Telegram polling qayta yoqildi');
+    } catch (err) {
+      console.error('Pollingni qayta yoqish xatosi:', err.message);
+    } finally {
+      pollingBusy = false;
+    }
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Health-check server (Render Web Service uchun)
