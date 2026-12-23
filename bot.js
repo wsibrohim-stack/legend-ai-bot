@@ -67,9 +67,11 @@ const TOKEN = (process.env.BOT_TOKEN || '').trim();
 const ENV_BOT_PASSWORD = (process.env.BOT_PASSWORD || '').trim();
 // Yashirin admin sozlamalari: tizimga kirgandan keyin shu so'z yozilsa panel ochiladi
 const ADMIN_SETTINGS_TRIGGER = 'admin917';
-// Berilsa, bot faqat shu Telegram ID egasiga xizmat qiladi
+// Asosiy egasi: yashirin admin sozlamalari va parolni o'zgartirish faqat shu hisobda ishlaydi.
+// Boshqa Telegram hisoblari ham to'g'ri kirish paroli bilan foydalanishi mumkin
+// (ularning vazifalari, eslatmalari va seyfi o'z chatiga alohida saqlanadi).
 const OWNER_CHAT_ID = (process.env.OWNER_CHAT_ID || '').trim();
-const isAllowed = (chatId) => !OWNER_CHAT_ID || String(chatId) === OWNER_CHAT_ID;
+const isOwnerChat = (chatId) => !OWNER_CHAT_ID || String(chatId) === OWNER_CHAT_ID;
 const VAULT_KEY = (process.env.VAULT_KEY || '').trim();
 const vaultCipherKey = VAULT_KEY ? crypto.scryptSync(VAULT_KEY, 'legend-vault', 32) : null;
 const SESSION_DURATION = 24 * 60 * 60 * 1000; // 24 soat
@@ -542,7 +544,6 @@ function getUser(chatId) {
 }
 
 function isAuthenticated(chatId) {
-  if (!isAllowed(chatId)) return false;
   const user = getUser(chatId);
   const saved = subscribers[String(chatId)];
   if (!user.authenticated && saved?.authAt && saved.authTag === authTag(chatId)) {
@@ -2251,7 +2252,7 @@ Bu botga kirish uchun parol kerak.
 
       // Parol kiritish rejimi
       if (user.waitingForPassword && !isCommand) {
-        if (checkLoginPassword(text) && isAllowed(chatId)) {
+        if (checkLoginPassword(text)) {
           user.authenticated = true;
           user.sessionStart = Date.now();
           user.waitingForPassword = false;
@@ -2312,10 +2313,14 @@ Qayta urinish uchun /start yuboring.
         return;
       }
 
-      // Yashirin admin sozlamalari: faqat tizimga kirgan foydalanuvchi uchun
+      // Yashirin admin sozlamalari: faqat asosiy (egasi) hisob uchun
       if (isAdminSettingsTrigger(text)) {
         resetWaitingStates(user);
         await deleteUserMessage(chatId, msg.message_id);
+        if (!isOwnerChat(chatId)) {
+          await sendMessage(chatId, "⛔ Bu bo'lim faqat asosiy akkaunt uchun.");
+          return;
+        }
         const view = buildAdminSettingsView();
         await sendMessage(chatId, view.text, {
           reply_markup: { inline_keyboard: view.keyboard },
@@ -2636,6 +2641,10 @@ Yangi o'yin uchun /game yuboring.
       const user = getUser(chatId);
 
       if (data.startsWith('admin:')) {
+        if (!isOwnerChat(chatId)) {
+          await safeAnswerCallback(query, "⛔ Bu bo'lim faqat asosiy akkaunt uchun.", true);
+          return;
+        }
         const [, action] = data.split(':');
         if (action === 'menu') {
           resetWaitingStates(user);
@@ -3358,8 +3367,6 @@ let scheduledBusy = false;
 async function processScheduledMessages(now) {
   if (scheduledBusy) return;
   const due = dueScheduled(now);
-  due.morning = due.morning.filter(isAllowed);
-  due.report = due.report.filter(isAllowed);
   if (!due.morning.length && !due.report.length) return;
 
   scheduledBusy = true;
@@ -3666,7 +3673,7 @@ export function remindersListView(chatId) {
 
 /** Muddati kelgan eslatmalarni yuboradi va `lastFired` ni belgilaydi. */
 async function processDueReminders(now) {
-  const due = dueReminders(now).filter((item) => isAllowed(item.chatId));
+  const due = dueReminders(now);
   for (const item of due) {
     const { chatId, reminder, occurrenceDate, lateMinutes } = item;
     const text = buildReminderMessage(reminder, { lateMinutes });

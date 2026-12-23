@@ -64,8 +64,10 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   deploy qilsangiz, bot env parolini qabul qiladi va eski hash bekor bo'ladi.
 - Parol almashtirilsa, boshqa foydalanuvchilarning sessiyalari bekor qilinadi; joriy sessiya
   davom etadi.
-- `OWNER_CHAT_ID` berilsa, bot faqat shu Telegram ID egasiga xizmat qiladi (boshqa
-  foydalanuvchilar kira olmaydi, ularga eslatma/hisobot ham yuborilmaydi).
+- `OWNER_CHAT_ID` — asosiy egasi chat ID. Yashirin admin sozlamalari va kirish parolini
+  o'zgartirish faqat shu hisobda ishlaydi. Boshqa Telegram hisoblari ham to'g'ri parol
+  bilan kirishi mumkin; ularning vazifalari, eslatmalari va seyfi o'z chatiga alohida
+  saqlanadi.
 - Kirish 24 soat davom etadi va deploy/restartdan keyin ham saqlanib qoladi; parol
   almashtirilsa eski sessiyalar bekor bo'ladi.
 - Holatni o'qib bo'lmasa (GitHub vaqtincha ishlamasa), bot bo'sh holat bilan ishga
@@ -118,7 +120,7 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | --- | --- |
 | `BOT_TOKEN` | Telegram bot tokeni (majburiy) |
 | `BOT_PASSWORD` | Botga kirish paroli (majburiy). Bot ichidagi yashirin sozlamalar orqali o'zgartirilsa, hash saqlanadi; env qiymati o'zgartirilsa tiklash uchun ishlatiladi |
-| `OWNER_CHAT_ID` | Bot faqat shu Telegram ID'ga xizmat qiladi |
+| `OWNER_CHAT_ID` | Asosiy egasi chat ID: yashirin admin sozlamalari faqat shu hisobda ishlaydi; boshqa hisoblar to'g'ri parol bilan kira oladi |
 | `VAULT_KEY` | Parollar seyfini shifrlash kaliti (uzun tasodifiy matn; yo'qotilsa, parollar ochilmaydi) |
 | `OPENAI_API_KEY` | OpenAI (GPT) API kaliti (`sk-...`). Berilsa, AI birinchi navbatda GPT orqali ishlaydi. ChatGPT Plus akkaunti API kalit bermaydi — platform.openai.com dan olinadi |
 | `OPENAI_MODEL` | OpenAI modeli (standart: `gpt-4o-mini`) |
