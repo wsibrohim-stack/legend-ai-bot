@@ -126,7 +126,6 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 | **06:00** | 🌅 Uyg'onish: tashqi ping botni uyg'otadi, self-ping qayta ishga tushadi. |
 | **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar, **kechagi suhbatlaringiz** va **kechagi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. Ertalab 06:00–12:00 orasida birinchi «salom» yozilsa (digest hali yuborilmagan bo'lsa), bot kechagi va'dalaringiz/kelishuvlaringiz va bugungi vazifalaringizni alohida eslatadi. |
 | **09:00** | 🛡 Xavfsizlik va barqarorlik hisoboti (faqat egasi hisoblariga): uptime, xotira, holat saqlash, shifrlash, userbot sinxroni va 24 soatdagi voqealar. Kechikish oynasi: 09:00–11:00. |
-| **10:00** | 🤖 Avtomatik media qoidalari: saqlangan qoidalar bo'yicha yangi rasm/videolarni boshqa akkauntga yuboradi va natijani xabar qiladi (kechikish 180 daqiqagacha). Faol kuzatuv qoidalari bo'lsa userbot ochiq paytda tezroq (standart 120 soniyada) sinxronlanadi. |
 | **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar, **bugungi suhbatlaringiz** va **bugungi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
 | **23:00–06:00** | 😴 Uyqu rejimi: self-ping to'xtaydi, bot va Render uxlaydi. Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi (eslatma yuborilgach uxlaydi). |
 
@@ -191,33 +190,24 @@ topib boshqa akkauntingizga yo'naltirish (matn yoki **ovozli xabar** orqali):
   bo'lishi kerak. `TELEGRAM_AUTOMATION_SCAN_LIMIT` (standart `400`) — manba bo'yicha
   ko'riladigan eng so'nggi xabarlar soni.
 
-## 🤖 Avtomatik media qoidalari va kuzatuv
+## 🤖 Media va kuzatuv (faqat so'ralganda)
 
-Bir marta aytilgan qoida saqlanadi va har kuni o'zi bajariladi (matn yoki **ovozli xabar**):
+Bot **fonda hech narsa yubormaydi**: media yoki kuzatuv faqat siz buyruqni yozganingizda
+(matn yoki **ovozli xabar**) bir marta bajariladi. Doimiy/kunlik avtomatik yuborish va fonda
+kuzatuv o'chirilgan.
 
-> «Saqlangan xabarlardan PUBG ga oid yangi rasmlarni 2-chi akkauntimga avtomatik yubor»
-
-- **Avto-media qoidasi:** saqlashdan oldin tasdiqlash ko'rsatiladi (**✅ Saqlash** / **❌ Bekor qilish**).
-  Har kuni bot uyg'oq vaqtida (standart **10:00**, kechikish oynasi 180 daqiqagacha) ulangan
-  akkauntning «Saqlangan xabarlari»dan kalit so'zga mos **yangi** rasm/videolarni topib
-  boshqa akkauntga yuboradi. Avval yuborilgan media ID'lari eslab qolinadi — takror yuborilmaydi.
-  Natija har safar hisobot qilinadi (yuborildi / yangi media yo'q / xatolik). Xatolik bo'lsa
-  kuniga 3 martagacha, 5 daqiqa tanaffus bilan qayta urinadi. Bir hisobda ko'pi bilan 10 ta qoida.
-  Boshqarish: `/avto`, `/avto o'chir N`, `/avto off N`, `/avto on N` (yoki ro'yxatdagi tugmalar).
-- **Kuzatuv qoidalari:** kelayotgan shaxsiy Telegram xabarlari orasidan kalit so'z yoki shaxs
-  bo'yicha darhol ogohlantiradi:
-  - «PUBG haqida yangi xabar kelsa menga xabar ber» — kalit so'z xabar matnida qidiriladi;
-  - «Aziz yozsa menga xabar ber» — yuboruvchi ismi/username'i bo'yicha.
-  Faqat qoida yaratilgandan keyingi **kiruvchi** xabarlar (o'z xabarlaringiz emas), oxirgi
-  24 soat ichida kelganlari ko'riladi; har bir xabar bir marta ogohlantiriladi (takror yo'q).
-  Bitta qoida uchun bir sinxronda ko'pi bilan 5 ta, umumiy 10 ta ogohlantirish yuboriladi;
-  qolganlari keyingi sinxronda yetkaziladi. Faol kuzatuv bo'lsa userbot sinxroni
-  tezlashtiriladi (`TELEGRAM_WATCH_SEC`, standart `120` soniya). Bir hisobda ko'pi bilan 20 ta qoida.
-  Boshqarish: `/kuzatuv`, `/kuzatuv o'chir N`, `/kuzatuv off N`, `/kuzatuv on N`.
-- Ikkala tur ham faqat **egasi hisoblari** tomonidan yaratiladi va faqat o'z ulangan
-  akkauntlaringiz o'rtasida/uchun ishlaydi; niyat tuzilmaviy parser orqali aniqlanadi.
-- Muhit: `TELEGRAM_AUTO_RULE_TIME` (standart `10:00`), `TELEGRAM_AUTO_RULE_CATCHUP_MINUTES`
-  (standart `180`), `TELEGRAM_WATCH_SEC` (standart `120`).
+- **Media:** «Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor» (yoki
+  «...avtomatik yubor») — shu paytda Saqlangan xabarlardan qidiradi, topilgan ro'yxatni
+  ko'rsatadi va **✅ Yuborish** tasdig'idan keyin bir marta yuboradi. Har bir so'rov yangi
+  qidiruv; oldingi so'rovlar avtomatik takrorlanmaydi.
+- **Kuzatuv:** «PUBG haqida yangi xabar kelsa menga xabar ber» yoki «Aziz yozsa menga xabar ber»
+  — shu paytda oxirgi 24 soatdagi sinxronlangan kiruvchi xabarlar bir marta tekshiriladi:
+  mos xabar topilsa darhol xabar beriladi, topilmasa «topilmadi» deb javob beradi. Keyinchalik
+  fonda avtomatik kuzatish/xabar yuborish yo'q.
+- `TELEGRAM_WATCH_SEC` va boshqa eski avto-qoida sozlamalari endi ishlatilmaydi (fonda
+  rejalashtirilgan ijro yo'q).
+- `/avto` va `/kuzatuv` — qisqa yo'riqnoma; har ikkala amal ham faqat **egasi hisoblari**
+  tomonidan va faqat o'z ulangan akkauntlaringiz uchun ishlaydi.
 
 ## 🛡 Xavfsizlik va barqarorlik monitoringi
 
@@ -296,9 +286,6 @@ Bir marta aytilgan qoida saqlanadi va har kuni o'zi bajariladi (matn yoki **ovoz
 | `TELEGRAM_MESSAGES_PER_DIALOG` | Bir suhbatdan olinadigan eng so'nggi xabarlar soni (standart `400`) |
 | `TELEGRAM_GROUP_MESSAGES_PER_DAY` | Guruh uchun kunlik saqlanadigan xabarlar chegarasi (standart `80`); shaxsiy chatlar `400` |
 | `TELEGRAM_SYNC_INTERVAL_SEC` | Userbot sinxronlash oralig'i, soniyada (standart `900` = 15 daqiqa) |
-| `TELEGRAM_WATCH_SEC` | Faol kuzatuv qoidalari bo'lsa userbot sinxronlash oralig'i, soniyada (standart `120`) |
-| `TELEGRAM_AUTO_RULE_TIME` | Avtomatik media qoidalari ishlaydigan vaqt (standart `10:00`) |
-| `TELEGRAM_AUTO_RULE_CATCHUP_MINUTES` | Avto-qoidalar kechikish oynasi, daqiqada (standart `180`, maks. `240`) |
 | `SECURITY_REPORT_TIME` | Kunlik xavfsizlik/barqarorlik hisoboti vaqti (standart `09:00`) |
 | `SECURITY_REPORT_CATCHUP_MINUTES` | Xavfsizlik hisoboti kechikish oynasi, daqiqada (standart `120`, maks. `240`) |
 | `TELEGRAM_AUTOMATION_MAX_MEDIA` | Bitta media yuborish buyrug'ida maks. media soni (`1`–`50`, standart `30`) |
@@ -393,5 +380,7 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Telegram kuzatuv: `/kuzatuv`, `/kuzatuv o'chir N`, `/kuzatuv off N`, `/kuzatuv on N`
 - Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)
 - Shaxsiy Telegram: `/suhbatlar [bugun|kecha|YYYY-MM-DD] [ism]` (userbot yozishmalarining to'liq matni, 7 kun)
-- Media avtomatikasi: «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor» (matn yoki ovoz; ro'yxatni tasdiqlash tugmasi bilan)
+- Media (faqat so'ralganda): `Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor` (matn yoki ovoz; ro'yxatni tasdiqlash tugmasi bilan)
+- Kuzatuv (bir martalik): `PUBG haqida yangi xabar kelsa menga xabar ber`, `Aziz yozsa menga xabar ber`
+- Yordam: `/avto` (media), `/kuzatuv` (bir martalik tekshiruv)
 - Boshqa: `/calc`, `/translate`, `/random`, `/password`, `/game`, `/stats`, `/logout`, `/help`

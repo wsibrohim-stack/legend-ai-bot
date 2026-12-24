@@ -3275,13 +3275,6 @@ export async function syncPersonalTelegram(nowInfo = null, opts = {}) {
     saveState();
     lastTgSyncAt = Date.now();
     lastTgSyncOk = syncOk || pruned > 0;
-    // Yangi sinxronlangan xabarlar bo'yicha kuzatuv qoidalarini tekshiramiz
-    try {
-      await runTelegramWatchersAfterSync();
-    } catch (err) {
-      recordMonitorError('telegram_watchers', err, { alert: false });
-      console.error('👀 Telegram kuzatuvi xatosi:', redactSecrets(err));
-    }
     return { ok: syncOk, accounts, messages: totalMessages, errors };
   } finally {
     tgSyncBusy = false;
@@ -4461,49 +4454,16 @@ export async function runDueTelegramAutoRules(now = tashkentParts(), deps = {}) 
 }
 
 async function handleTelegramAutoRule(chatId, rule) {
-  if (!isOwnerChat(chatId)) {
-    recordOwnerDenied(chatId, 'rule');
-    await sendMessage(chatId, '⛔ Bu amal faqat bot egasi hisoblaridan foydalanadi.');
-    return;
-  }
-  if (!tgSyncConfigured()) {
-    await sendMessage(
-      chatId,
-      "⚠️ Avto-qoidalar uchun userbot sessiyalari sozlanmagan (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_* kerak).",
-    );
-    return;
-  }
-  if (!rule.target || rule.target.kind === 'self') {
-    await sendMessage(
-      chatId,
-      "🎯 <b>Manzil akkaunt kerak</b>\n\nQaysi akkauntga yuborishni ham yozing: masalan, «2-chi akkauntimga» yoki @username.\n" +
-        "Manba — shu hisobning Saqlangan xabarlari.",
-    );
-    return;
-  }
-  const list = getTelegramAutoRuleList(chatId);
-  if (list.length >= TG_AUTO_RULE_MAX) {
-    await sendMessage(
-      chatId,
-      `⚠️ Avto-qoidalar chegarasi (${TG_AUTO_RULE_MAX} ta) to'ldi. Avval <code>/avto</code> orqali keraksizini o'chiring.`,
-    );
-    return;
-  }
-  pruneTgAutoRulePending();
-  const token = crypto.randomBytes(8).toString('hex');
-  tgAutoRulePending.set(token, {
-    chatId: String(chatId),
-    createdAt: Date.now(),
-    rule,
-  });
-  const view = formatTelegramAutoRulePreview(rule, token);
-  await sendMessage(chatId, view.text, {
-    reply_markup: { inline_keyboard: view.keyboard },
-  });
-  console.log(
-    `🤖 TG avto-qoida tasdiqlash: chat=${chatId}, kalit=${rule.keyword || '-'}, ` +
-      `tur=${rule.mediaType}, vaqt=${autoRuleTime(rule)}`,
-  );
+  // Doimiy/kunlik avtomatik yuborish YO'Q: buyruq faqat so'ralgan paytda bir marta
+  // bajariladi (avval ro'yxat ko'rsatiladi, tasdiqlash tugmasi bilan).
+  const action = {
+    type: 'tgmedia',
+    keyword: rule?.keyword || '',
+    mediaType: rule?.mediaType === 'video' ? 'video' : 'photo',
+    limit: rule?.limit,
+    target: rule?.target && rule.target.kind !== 'self' ? rule.target : null,
+  };
+  await handleTelegramAutomation(chatId, action);
 }
 
 // ---------------------------------------------------------------------------
@@ -4863,32 +4823,44 @@ async function handleTelegramWatchRule(chatId, parsed) {
     );
     return;
   }
-  const saved = saveTelegramWatchRule(chatId, parsed);
-  if (!saved.ok) {
-    await sendMessage(chatId, `⚠️ ${escapeHtml(saved.error)}`);
+  // Doimiy kuzatuv YO'Q: faqat so'ralgan paytda oxirgi 24 soatdagi
+  // sinxronlangan kiruvchi xabarlar bir marta tekshiriladi.
+  const value = cleanTgWatchValue(parsed.value);
+  if (!value) {
+    await sendMessage(chatId, "⚠️ Kuzatiladigan so'z yoki ism bo'sh bo'lmasligi kerak.");
     return;
   }
-  const rule = saved.rule;
-  const total = getTelegramWatchRuleList(chatId).length;
-  const everyMin = Math.max(
-    1,
-    Math.round(Math.min(TG_SYNC_INTERVAL_MS, TG_WATCH_SYNC_INTERVAL_MS) / 60000),
-  );
+  const rule = {
+    id: `onetime-${Date.now()}`,
+    chatId: String(chatId),
+    kind: parsed.kind,
+    value,
+    enabled: true,
+    createdAt: 1,
+    seen: {},
+  };
+  const key = dataKey(chatId);
+  const res = await runTelegramWatchersAfterSync({
+    rules: { [key]: [rule] },
+    save: () => {},
+  });
+  if (res.alerts > 0) return;
   const what =
     rule.kind === 'person'
-      ? `👤 <b>${escapeHtml(rule.value)}</b> yozganda`
-      : `🔎 <b>${escapeHtml(rule.value)}</b> haqida yangi xabar kelganda`;
+      ? `👤 <b>${escapeHtml(value)}</b> yozgan`
+      : `🔎 <b>${escapeHtml(value)}</b> haqida`;
+  const detail = !res.ok
+    ? "Tekshirishda xatolik yuz berdi. Birozdan so'ng qayta urinib ko'ring."
+    : res.failed > 0
+      ? "Natijani yuborishda xatolik yuz berdi. Qayta urinib ko'ring."
+      : "Oxirgi 24 soatdagi sinxronlangan kiruvchi xabarlar orasida mos xabar topilmadi.";
   await sendWithMenu(
     chatId,
     [
-      "👀 <b>KUZATUV QO'YILDI</b>",
+      "👀 <b>KUZATUV: bir martalik tekshiruv</b>",
       '',
-      `<blockquote>${what} sizga xabar beraman.\n\n` +
-        `📱 Ikkala ulangan akkauntning kiruvchi xabarlari tekshiriladi.\n` +
-        `⏱ Kunduzi taxminan har ${everyMin} daqiqada yangilanadi; tunda bot uxlaydi.\n` +
-        `📋 Faol qoidalar: ${total} ta</blockquote>`,
-      '',
-      "Boshqarish: <code>/kuzatuv</code> · O'chirish: <code>/kuzatuv o'chir 1</code>",
+      `<blockquote>${what} xabar qidirildi.\n${detail}\n\n` +
+        "Fonda doimiy kuzatuv yo'q — faqat so'raganingizda tekshiriladi.</blockquote>",
     ].join('\n'),
   );
 }
@@ -5718,9 +5690,10 @@ export function buildHelpText() {
     `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi`,
     "• Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi",
     '',
-    '🤖 <b>AVTOMATIK MEDIA VA KUZATUV</b>',
-    "• «Saqlangan xabarlardan PUBG ga oid yangi rasmlarni 2-chi akkauntimga avtomatik yubor» — har kuni <b>10:00</b> da (yoki aytilgan vaqtda), faqat yangi media; boshqarish: <code>/avto</code>",
-    "• «PUBG haqida yangi xabar kelsa menga xabar ber» yoki «Aziz yozsa menga xabar ber» — kiruvchi xabarlar bo'yicha darhol ogohlantiradi; boshqarish: <code>/kuzatuv</code>",
+    '🤖 <b>MEDIA VA KUZATUV (FAQAT SO‘RALGANDA)</b>',
+    "• «Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor» — so'raganingizda bir marta qidiradi, avval ro'yxat ko'rsatiladi, tasdiqlaysiz. Fonda o'zi yubormaydi",
+    "• «PUBG haqida yangi xabar kelsa menga xabar ber» yoki «Aziz yozsa menga xabar ber» — so'raganingizda oxirgi 24 soatdagi xabarlarni bir marta tekshiradi. Fonda kuzatmaydi",
+    '• Yordam: <code>/avto</code> · <code>/kuzatuv</code>',
     '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
@@ -7549,7 +7522,8 @@ Raqamni yozing: 👇
   });
 
   // /avto — avtomatik media qoidalari ro'yxati va boshqaruvi (faqat egasi)
-  command(/^\/avto(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+  // /avto — media so'ralganda bir marta yuborish haqida ma'lumot (faqat egasi)
+  command(/^\/avto(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg) => {
     const chatId = String(msg.chat.id);
     if (!isAuthenticated(chatId)) {
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
@@ -7560,49 +7534,17 @@ Raqamni yozing: 👇
       await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisoblaridan foydalanadi.");
       return;
     }
-    const arg = normalizeUzbekText(match?.[1] || '').trim();
-    const withView = (view, header = '') =>
-      sendMessage(chatId, `${header ? `${header}\n\n` : ''}${view.text}`, {
-        reply_markup: { inline_keyboard: view.keyboard || [] },
-      });
-    if (!arg) {
-      await withView(autoRulesListView(chatId));
-      return;
-    }
-    const delMatch = /^(?:o['’]?chir|ochir|del|delete|olib\s+tashla)\s+(\d+)$/iu.exec(arg);
-    if (delMatch) {
-      const idx = Number(delMatch[1]);
-      const removed = deleteTelegramAutoRule(chatId, idx);
-      if (!removed) {
-        await sendMessage(chatId, `⚠️ ${idx}-avto-qoida topilmadi. Ro'yxat: /avto`);
-        return;
-      }
-      await withView(autoRulesListView(chatId), `🗑 <b>${idx}-avto-qoida o'chirildi.</b>`);
-      return;
-    }
-    const toggleMatch = /^(on|yoq|yoqish|enable|off|pauza|to['’]?xtat|disable)\s+(\d+)$/iu.exec(arg);
-    if (toggleMatch) {
-      const on = /^(on|yoq|yoqish|enable)$/i.test(toggleMatch[1]);
-      const idx = Number(toggleMatch[2]);
-      const updated = setTelegramAutoRuleEnabled(chatId, idx, on);
-      if (!updated) {
-        await sendMessage(chatId, `⚠️ ${idx}-avto-qoida topilmadi. Ro'yxat: /avto`);
-        return;
-      }
-      await withView(
-        autoRulesListView(chatId),
-        `${on ? '▶️' : '⏸'} <b>${idx}-avto-qoida ${on ? 'yoqildi' : "o'chirib turildi (pauza)"}.</b>`,
-      );
-      return;
-    }
     await sendMessage(
       chatId,
-      "Foydalanish: <code>/avto</code> — ro'yxat · <code>/avto o'chir N</code> · <code>/avto on N</code> · <code>/avto off N</code>",
+      "🤖 <b>MEDIA YUBORISH (FAQAT SO‘RALGANDA)</b>\n\n" +
+        "Fonda avtomatik yuborish o'chirilgan — buyruqni yozganingizda bir marta ishlaydi.\n\n" +
+        '<blockquote>Masalan (matn yoki ovoz):\n<code>Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor</code></blockquote>\n\n' +
+        "Avval topilgan media ro'yxati ko'rsatiladi, «✅ Yuborish» bilan tasdiqlaysiz.",
     );
   });
 
-  // /kuzatuv — Telegram kuzatuv qoidalari (faqat egasi)
-  command(/^\/kuzatuv(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+  // /kuzatuv — bir martalik kuzatuv tekshiruvi haqida ma'lumot (faqat egasi)
+  command(/^\/kuzatuv(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg) => {
     const chatId = String(msg.chat.id);
     if (!isAuthenticated(chatId)) {
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
@@ -7613,43 +7555,13 @@ Raqamni yozing: 👇
       await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisoblaridan foydalanadi.");
       return;
     }
-    const arg = normalizeUzbekText(match?.[1] || '').trim();
-    if (!arg) {
-      await sendMessage(chatId, watchRulesListView(chatId).text);
-      return;
-    }
-    const delMatch = /^(?:o['’]?chir|ochir|del|delete|olib\s+tashla)\s+(\d+)$/iu.exec(arg);
-    if (delMatch) {
-      const idx = Number(delMatch[1]);
-      const removed = deleteTelegramWatchRule(chatId, idx);
-      if (!removed) {
-        await sendMessage(chatId, `⚠️ ${idx}-kuzatuv qoidasi topilmadi. Ro'yxat: /kuzatuv`);
-        return;
-      }
-      await sendMessage(
-        chatId,
-        `🗑 <b>${idx}-kuzatuv qoidasi o'chirildi.</b>\n\n${watchRulesListView(chatId).text}`,
-      );
-      return;
-    }
-    const toggleMatch = /^(on|yoq|yoqish|enable|off|pauza|to['’]?xtat|disable)\s+(\d+)$/iu.exec(arg);
-    if (toggleMatch) {
-      const on = /^(on|yoq|yoqish|enable)$/i.test(toggleMatch[1]);
-      const idx = Number(toggleMatch[2]);
-      const updated = setTelegramWatchRuleEnabled(chatId, idx, on);
-      if (!updated) {
-        await sendMessage(chatId, `⚠️ ${idx}-kuzatuv qoidasi topilmadi. Ro'yxat: /kuzatuv`);
-        return;
-      }
-      await sendMessage(
-        chatId,
-        `${on ? '▶️' : '⏸'} <b>${idx}-kuzatuv qoidasi ${on ? 'yoqildi' : "o'chirib turildi (pauza)"}.</b>\n\n${watchRulesListView(chatId).text}`,
-      );
-      return;
-    }
     await sendMessage(
       chatId,
-      "Foydalanish: <code>/kuzatuv</code> — ro'yxat · <code>/kuzatuv o'chir N</code> · <code>/kuzatuv on N</code> · <code>/kuzatuv off N</code>",
+      "👀 <b>KUZATUV (BIR MARTALIK)</b>\n\n" +
+        "Fonda doimiy kuzatuv yo'q — faqat so'raganingizda tekshiriladi.\n\n" +
+        "<blockquote>Masalan:\n<code>PUBG haqida yangi xabar kelsa menga xabar ber</code>\n" +
+        "<code>Aziz yozsa menga xabar ber</code></blockquote>\n\n" +
+        "Buyruqni yozganingizda oxirgi 24 soatdagi sinxronlangan kiruvchi xabarlar bir marta tekshiriladi.",
     );
   });
 
@@ -8393,23 +8305,8 @@ function startReminderLoop() {
       }
     }
 
-    // 3.5) Vaqti kelgan avtomatik media qoidalari (faqat uyg'oq vaqtda)
-    if (tgSyncConfigured() && !isSleepTime(now)) {
-      try {
-        const ruleRes = await runDueTelegramAutoRules(now);
-        if (ruleRes?.ran) {
-          console.log(
-            `🤖 Avto-qoidalar: ${ruleRes.ran} ta tekshirildi, yuborilgan media: ${ruleRes.sent}, xatolik: ${ruleRes.errors}`,
-          );
-        }
-      } catch (err) {
-        recordMonitorError('tg_auto_rule_runner', err, {
-          alert: true,
-          alertTitle: 'Avto-qoida ishida kutilmagan xato',
-        });
-        console.error('🤖 Avto-qoidalar xatosi:', redactSecrets(err));
-      }
-    }
+    // 3.5) Avto-media qoidalari fonda AVTOMATIK ishlamaydi: faqat egasi
+    //      buyruqni yozganda bir marta bajariladi (so'ramasa yuborilmaydi).
 
     // 4) Uyqu rejimida (tunda eslatma bo'lmasa) Telegram pollingni to'xtatish —
     //    Railway/Render tashqi trafikni to'xtatib, haqiqatan uxlashi uchun.
