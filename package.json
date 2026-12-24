@@ -40,5 +40,10 @@
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "overrides": {
+    "request-promise-core": {
+      "request": "npm:@cypress/request@3.0.10"
+    }
   }
 }

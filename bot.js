@@ -65,8 +65,13 @@ loadDotEnv(path.join(__dirname, '.env'));
 // ---------------------------------------------------------------------------
 const TOKEN = (process.env.BOT_TOKEN || '').trim();
 const ENV_BOT_PASSWORD = (process.env.BOT_PASSWORD || '').trim();
-// Yashirin admin sozlamalari: tizimga kirgandan keyin shu so'z yozilsa panel ochiladi
-const ADMIN_SETTINGS_TRIGGER = 'admin917';
+// Yashirin admin sozlamalari: tizimga kirgandan keyin shu so'z yozilsa panel ochiladi.
+// Trigger env orqali o'zgartiriladi; baribir faqat bot egasi hisobiga va joriy parolni
+// qayta kiritishga ruxsat beriladi (yolg'iz shu so'z bilan parol o'zgartirib bo'lmaydi).
+const ADMIN_SETTINGS_TRIGGER = (process.env.ADMIN_SETTINGS_TRIGGER || 'admin917')
+  .trim()
+  .toLowerCase();
+const DEFAULT_ADMIN_SETTINGS_TRIGGER = 'admin917';
 // Shaxsiy bot: barcha Telegram hisoblari bitta umumiy ma'lumot maydonidan foydalanadi.
 // OWNER_CHAT_ID berilgan bo'lsa, vazifalar/eslatmalar/yozuvlar/seyf shu kalit ostida saqlanadi;
 // boshqa hisoblar ham xuddi shu ma'lumotlarni ko'radi.
@@ -269,6 +274,8 @@ const chatLog = {};
 // Shaxsiy Telegram yozishmalari (userbot orqali, oxirgi 7 kun):
 // { 'YYYY-MM-DD': { [accountKey]: { [peerKey]: { title, username, type, messages: [{ id, out, sender, ts, time, text }] } } } }
 const tgLog = {};
+// Kirish urinishlari himoyasi (brute-force lockout): { [chatId]: { fails, lockCount, lockedUntil, lastFailAt } }
+const loginGuard = {};
 // Ertalabki birinchi «salom» javobi qaysi kuni yuborilgani: { [key]: 'YYYY-MM-DD' }
 const morningGreet = {};
 // Rejalashtirilgan xabarlar oxirgi marta qaysi kuni yuborilgani:
@@ -356,6 +363,7 @@ function collectState() {
     personal,
     chatLog,
     tgLog,
+    loginGuard,
     morningGreet,
   };
   if (authSettings.passwordHash) state.authSettings = { ...authSettings };
@@ -372,6 +380,7 @@ function applyState(raw) {
     ['digestLog', digestLog],
     ['chatLog', chatLog],
     ['tgLog', tgLog],
+    ['loginGuard', loginGuard],
     ['morningGreet', morningGreet],
   ]) {
     const saved = raw && raw[name];
@@ -431,6 +440,70 @@ function decodeBase64Utf8(b64) {
   return Buffer.from(String(b64).replace(/\n/g, ''), 'base64').toString('utf8');
 }
 
+const STATE_CIPHER_KEY = VAULT_KEY
+  ? crypto.scryptSync(VAULT_KEY, 'legend-state-secure-blobs-v1', 32)
+  : null;
+
+/**
+ * Maxfiy/o'chib ketmasligi kerak bo'lgan kundaliklarni (tgLog, chatLog) saqlashda
+ * AES-256-GCM bilan shifrlaydi. Kalit VAULT_KEY'dan alohida maqsad bilan olinadi.
+ */
+function encryptStateBlob(value) {
+  if (!STATE_CIPHER_KEY) return value ?? {};
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', STATE_CIPHER_KEY, iv);
+  const data = Buffer.concat([
+    cipher.update(JSON.stringify(value ?? {}), 'utf8'),
+    cipher.final(),
+  ]);
+  return {
+    __enc: 'v1',
+    data: Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64'),
+  };
+}
+
+function decryptStateBlob(blob, fallback) {
+  if (!blob || typeof blob !== 'object' || blob.__enc !== 'v1') return blob ?? fallback;
+  if (!STATE_CIPHER_KEY) return fallback;
+  try {
+    const buf = Buffer.from(String(blob.data || ''), 'base64');
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const data = buf.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', STATE_CIPHER_KEY, iv, {
+      authTagLength: 16,
+    });
+    decipher.setAuthTag(tag);
+    return JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8'));
+  } catch {
+    console.error("Shifrlangan holat blokini ochib bo'lmadi (VAULT_KEY o'zgargan bo'lishi mumkin)");
+    return fallback;
+  }
+}
+
+/** Holatni saqlashdan oldin maxfiy bloklarni shifrlaydi (asl obyektni o'zgartirmaydi). */
+export function serializeStateForStorage(state) {
+  const out = { ...(state || {}) };
+  if (STATE_CIPHER_KEY) {
+    if (out.tgLog !== undefined) out.tgLog = encryptStateBlob(out.tgLog);
+    if (out.chatLog !== undefined) out.chatLog = encryptStateBlob(out.chatLog);
+  }
+  return out;
+}
+
+/** Saqlangan holatdan shifrlangan bloklarni ochadi (eski ochiq format ham qabul qilinadi). */
+export function deserializeStateFromStorage(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const out = { ...raw };
+  if (out.tgLog && typeof out.tgLog === 'object' && out.tgLog.__enc === 'v1') {
+    out.tgLog = decryptStateBlob(out.tgLog, {});
+  }
+  if (out.chatLog && typeof out.chatLog === 'object' && out.chatLog.__enc === 'v1') {
+    out.chatLog = decryptStateBlob(out.chatLog, {});
+  }
+  return out;
+}
+
 async function fetchRemoteState() {
   if (!GH_STATE_TOKEN || !GH_STATE_REPO) return null;
   try {
@@ -452,7 +525,7 @@ async function fetchRemoteState() {
     }
     const json = await res.json();
     remoteStateSha = json.sha || null;
-    return JSON.parse(decodeBase64Utf8(json.content || ''));
+    return deserializeStateFromStorage(JSON.parse(decodeBase64Utf8(json.content || '')));
   } catch (err) {
     console.error('Masofaviy holatni o\'qish xatosi:', err.message);
     return null;
@@ -471,7 +544,9 @@ async function putRemoteState(attempt = 1) {
   try {
     const body = {
       message: `Bot holati yangilandi (${new Date().toISOString()})`,
-      content: encodeBase64Utf8(JSON.stringify(collectState(), null, 2)),
+      content: encodeBase64Utf8(
+        JSON.stringify(serializeStateForStorage(collectState()), null, 2),
+      ),
     };
     if (remoteStateSha) body.sha = remoteStateSha;
     if (GH_STATE_BRANCH) body.branch = GH_STATE_BRANCH;
@@ -520,7 +595,9 @@ export async function loadState() {
     console.log('☁️ Holat GitHub\'dagi xususiy repo\'dan yuklandi');
   } else {
     try {
-      if (fs.existsSync(DATA_FILE)) raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+      if (fs.existsSync(DATA_FILE)) {
+        raw = deserializeStateFromStorage(JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
+      }
     } catch (err) {
       console.error('Ma\'lumotlarni yuklash xatosi:', err.message);
     }
@@ -538,7 +615,11 @@ function saveState() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     try {
-      fs.writeFileSync(DATA_FILE, JSON.stringify(collectState(), null, 2), 'utf8');
+      fs.writeFileSync(
+        DATA_FILE,
+        JSON.stringify(serializeStateForStorage(collectState()), null, 2),
+        'utf8',
+      );
     } catch (err) {
       console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
     }
@@ -549,7 +630,11 @@ function saveState() {
 export async function saveStateNow() {
   clearTimeout(saveTimer);
   try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(collectState(), null, 2), 'utf8');
+    fs.writeFileSync(
+      DATA_FILE,
+      JSON.stringify(serializeStateForStorage(collectState()), null, 2),
+      'utf8',
+    );
   } catch (err) {
     console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
   }
@@ -566,6 +651,7 @@ export const store = {
   scheduledLast,
   chatLog,
   tgLog,
+  loginGuard,
   morningGreet,
 };
 
@@ -653,6 +739,7 @@ function getUser(chatId) {
       waitingForVaultValue: false,
       pendingVaultName: null,
       waitingForAdminPassword: false,
+      waitingForAdminCurrentPassword: false,
       waitingForAdminConfirm: false,
       pendingAdminPassword: null,
     };
@@ -673,6 +760,78 @@ function isAuthenticated(chatId) {
     return false;
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Kirish brute-force himoyasi: ketma-ket noto'g'ri parollar uchun eksponensial bloklash
+// (1 daqiqa -> 2 -> 4 ... maksimal 30 daqiqa). Holat loginGuard'da saqlanadi.
+// ---------------------------------------------------------------------------
+export const LOGIN_MAX_ATTEMPTS = 3;
+export const LOGIN_LOCK_BASE_MS = 60 * 1000;
+export const LOGIN_LOCK_MAX_MS = 30 * 60 * 1000;
+
+export function getLoginLock(chatId, nowMs = Date.now()) {
+  const g = loginGuard[String(chatId)];
+  const lockedUntil = Number(g?.lockedUntil || 0);
+  const base = {
+    fails: Number(g?.fails || 0),
+    lockCount: Number(g?.lockCount || 0),
+  };
+  if (!g || lockedUntil <= nowMs) {
+    return { locked: false, retryAfterSec: 0, lockedUntil: 0, ...base };
+  }
+  return {
+    locked: true,
+    retryAfterSec: Math.max(1, Math.ceil((lockedUntil - nowMs) / 1000)),
+    lockedUntil,
+    ...base,
+  };
+}
+
+export function registerFailedLogin(chatId, nowMs = Date.now()) {
+  const id = String(chatId);
+  if (!loginGuard[id] || typeof loginGuard[id] !== 'object') {
+    loginGuard[id] = { fails: 0, lockCount: 0, lockedUntil: 0, lastFailAt: 0 };
+  }
+  const g = loginGuard[id];
+  g.fails = Math.max(0, Number(g.fails || 0)) + 1;
+  g.lastFailAt = nowMs;
+  if (g.fails >= LOGIN_MAX_ATTEMPTS) {
+    g.lockCount = Math.max(0, Number(g.lockCount || 0)) + 1;
+    const lockMs = Math.min(
+      LOGIN_LOCK_MAX_MS,
+      LOGIN_LOCK_BASE_MS * 2 ** Math.min(10, g.lockCount - 1),
+    );
+    g.lockedUntil = nowMs + lockMs;
+    g.fails = 0;
+  }
+  saveState();
+  return getLoginLock(id, nowMs);
+}
+
+export function clearLoginGuard(chatId) {
+  const id = String(chatId);
+  if (!loginGuard[id]) return false;
+  delete loginGuard[id];
+  saveState();
+  return true;
+}
+
+// Faqat bot egasining hisoblari (OWNER_CHAT_ID / DIGEST_CHAT_IDS) admin sozlamalariga
+// va shaxsiy userbot avtomatikasiga kira oladi. Ro'yxat bo'sh bo'lsa — ruxsat yo'q.
+export function ownerChatIdSet() {
+  const ids = new Set();
+  if (OWNER_CHAT_ID) ids.add(OWNER_CHAT_ID);
+  for (const raw of (process.env.DIGEST_CHAT_IDS || '').split(',')) {
+    const id = String(raw || '').trim();
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+export function isOwnerChat(chatId) {
+  const ids = ownerChatIdSet();
+  return ids.size > 0 && ids.has(String(chatId));
 }
 
 // Kirish paroli: bot orqali o'zgartirilgan bo'lsa scrypt hash tekshiriladi,
@@ -738,7 +897,14 @@ export function validateNewLoginPassword(password) {
     return `Parol ${PASSWORD_MAX_LENGTH} belgidan oshmasligi kerak.`;
   }
   if (/\s/.test(value)) return "Parolda bo'sh joy bo'lmasligi kerak.";
-  if (isAdminSettingsTrigger(value)) return "Bu so'z tizim tomonidan band qilingan. Boshqa parol tanlang.";
+  const low = value.toLowerCase();
+  if (
+    isAdminSettingsTrigger(value) ||
+    low === DEFAULT_ADMIN_SETTINGS_TRIGGER ||
+    low === ADMIN_SETTINGS_TRIGGER
+  ) {
+    return "Bu so'z tizim tomonidan band qilingan. Boshqa parol tanlang.";
+  }
   return '';
 }
 
@@ -797,6 +963,17 @@ export function buildAdminSettingsView() {
       [{ text: "🔑 Kirish parolini o'zgartirish", callback_data: 'admin:pass' }],
       [{ text: '✖️ Yopish', callback_data: 'admin:close' }],
     ],
+  };
+}
+
+export function buildAdminCurrentPasswordPromptView() {
+  return {
+    text: [
+      "🔑 <b>JORIY PAROLNI TASDIQLASH</b>",
+      '',
+      "<blockquote>Parolni o'zgartirishdan oldin hozirgi kirish parolingizni kiriting.\n\n<i>Xavfsizlik uchun parol xabari o'chiriladi.</i></blockquote>",
+    ].join('\n'),
+    keyboard: [[{ text: '❌ Bekor qilish', callback_data: 'admin:menu' }]],
   };
 }
 
@@ -862,6 +1039,7 @@ function resetWaitingStates(user) {
   user.waitingForVaultValue = false;
   user.pendingVaultName = null;
   user.waitingForAdminPassword = false;
+  user.waitingForAdminCurrentPassword = false;
   user.waitingForAdminConfirm = false;
   user.pendingAdminPassword = null;
 }
@@ -874,6 +1052,37 @@ export function escapeHtml(value) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+/**
+ * Jurnal/xatolarga chiqadigan matndan maxfiy qiymatlarni (token, kalitlar, sessiyalar)
+ * olib tashlaydi — Railway loglariga sir tushmasligi uchun.
+ */
+export function redactSecrets(value) {
+  let s =
+    value instanceof Error
+      ? value.stack || value.message || String(value)
+      : typeof value === 'string'
+        ? value
+        : String(value ?? '');
+  const secrets = [
+    TOKEN,
+    ENV_BOT_PASSWORD,
+    VAULT_KEY,
+    OPENAI_API_KEY,
+    QWEN_API_KEY,
+    TELEGRAM_API_HASH,
+    process.env.GH_STATE_TOKEN || '',
+    process.env.RENDER_API_KEY || '',
+    ...TELEGRAM_SESSIONS,
+  ];
+  for (const raw of secrets) {
+    const sec = String(raw || '');
+    if (sec.length >= 6) s = s.split(sec).join('[REDACTED]');
+  }
+  return s
+    .replace(/\d{6,12}:[A-Za-z0-9_-]{25,}/g, '[REDACTED_TOKEN]')
+    .replace(/\b(?:sk-|gsk_|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}/g, '[REDACTED_KEY]');
 }
 
 function truncate(text, max = 3900) {
@@ -1050,7 +1259,7 @@ async function downloadTelegramFile(fileId) {
 function command(regex, handler) {
   bot.onText(regex, (msg, match) => {
     Promise.resolve(handler(msg, match)).catch((err) => {
-      console.error(`Buyruq xatosi (${regex}):`, err);
+      console.error(`Buyruq xatosi (${regex}):`, redactSecrets(err));
     });
   });
 }
@@ -1642,7 +1851,7 @@ const VOICE_INTERPRET_PROMPT = [
     "(masalan, «vazifa qash» = «vazifa qo'sh», «islatib qai» = «eslatib qo'y», «girek» = «kerak»).",
   "Ma'noni tiklab, foydalanuvchining niyatini aniqlang.",
   'FAQAT bitta JSON obyekt qaytaring, boshqa matn yoki markdown yozmang:',
-  `{"type":"todo|note|reminder|weather|chat","text":"...","time":"HH:MM yoki null","corrected":"to'g'rilangan o'zbekcha matn"}`,
+  `{"type":"todo|note|reminder|weather|tgmedia|chat","text":"...","time":"HH:MM yoki null","corrected":"to'g'rilangan o'zbekcha matn"}`,
   'Qoidalar:',
   "1. «Vazifa qo'sh...», «vazifa qo'y...» kabi buyruq bo'lsa: type=\"todo\". text ichida vazifaning " +
     "to'liq mazmuni bo'lsin, sana/vaqt/joy kabi barcha tafsilotlarni saqlang (buyruq so'zlarisiz).",
@@ -1661,6 +1870,10 @@ const VOICE_INTERPRET_PROMPT = [
     "«o'n to'rt o'ttizda» -> «14:30 da», «ikkita» -> «2 ta», «uchinchi» -> «3-chi». " +
     "Bu qoida text, time va corrected maydonlarining barchasiga tegishli.",
   "8. corrected — foydalanuvchi aytgan gapning to'liq to'g'rilangan matni.",
+  "9. Agar foydalanuvchi saqlangan xabarlardan rasm/video topib boshqa akkauntiga yuborishni so'rasa " +
+    "(masalan, «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor»): " +
+    "type=\"tgmedia\". corrected = shu buyruqning to'g'rilangan to'liq matni (sonlar raqamda, " +
+    "«2-chi akkauntimga» kabi manzil aniq saqlansin). text = qisqa kalit so'z yoki \"\".",
 ].join('\n');
 
 export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
@@ -1686,9 +1899,9 @@ export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
   if (!obj || typeof obj !== 'object') return null;
 
   const type = String(obj.type || '').trim().toLowerCase();
-  if (!['todo', 'note', 'reminder', 'weather', 'chat'].includes(type)) return null;
+  if (!['todo', 'note', 'reminder', 'weather', 'tgmedia', 'chat'].includes(type)) return null;
   const corrected = normalizeUzbekNumbers(normalizeUzbekText(obj.corrected || obj.text || ''));
-  if (type === 'chat' || type === 'weather') {
+  if (type === 'chat' || type === 'weather' || type === 'tgmedia') {
     const text = corrected || normalizeUzbekNumbers(normalizeUzbekText(fallbackTranscript));
     if (!text) return null;
     return { type, text, time: null, corrected: text };
@@ -2665,6 +2878,628 @@ export async function syncPersonalTelegram(nowInfo = null, opts = {}) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Shaxsiy Telegram avtomatikasi: saqlangan xabarlardan media topib boshqa
+// akkauntga yuborish. Faqat egasining ulangan akkauntlari o'rtasida, faqat
+// Saved Messages'dan manba, qat'iy chegaralar va tasdiqlash tugmasi bilan.
+// ---------------------------------------------------------------------------
+const TG_AUTO_MAX_MEDIA = Math.max(
+  1,
+  Math.min(50, Number(process.env.TELEGRAM_AUTOMATION_MAX_MEDIA || 30) || 30),
+);
+const TG_AUTO_SCAN_LIMIT = Math.max(
+  50,
+  Math.min(1000, Number(process.env.TELEGRAM_AUTOMATION_SCAN_LIMIT || 400) || 400),
+);
+const TG_AUTO_PENDING_TTL_MS = 10 * 60 * 1000;
+const TG_AUTO_CHUNK = 10;
+const TG_AUTO_MAX_PENDING = 50;
+const tgAutoPending = new Map();
+let tgAutoBusy = false;
+
+const TG_AUTO_SAVED_RE = /\b(?:saqlangan\s+xabar\w*|saved\s+messages?|saved\s+xabarlar\w*)\b/iu;
+const TG_AUTO_SEND_RE =
+  /\b(?:yubor\w*|jo['’ʻ]?nat\w*|tashla\w*|forward\w*|send\w*|yetkaz\w*)\b/iu;
+const TG_AUTO_STOPWORDS = new Set([
+  'barcha', 'barchasini', 'barchasidan', 'hamma', 'hammasini', 'hammasidan', 'oid',
+  'haqida', 'haqidagi', 'boyicha', "bo'yicha", 'bogliq', "bog'liq", 'tegishli', 'bolgan',
+  "bo'lgan", 'ichidagi', 'ichida', 'orasidagi', 'orasida', 'mening', 'meni', 'ozimning',
+  "o'zimning", 'ozining', "o'zining", 'oz', "o'z", 'saqlangan', 'xabarlar', 'xabarlardan',
+  'xabarlardagi', 'xabarlarim', 'xabarlarimdan', 'xabarlarimdagi', 'xabar', 'xabardan',
+  'saved', 'messages', 'message', 'dan', 'da', 'ga', 'ni', 'ning', 'va', 'hamda',
+  'iltimos', 'oxirgi', 'yangi', 'songgi', "so'nggi", 'eng', 'topib', 'top', 'toping', 'qidirib', 'qidir', 'izlab', 'izla', 'yubor',
+  'yuboring', 'yubormoqchiman', "jo'nat", "jo'natib", 'forward', 'send', 'tashla',
+  'tashlab', 'menga', 'uchun', 'bilan', 'ham', 'rasm', 'rasmlar', 'rasmlarni',
+  'rasmlarini', 'rasmni', 'surat', 'suratlar', 'suratlarni', 'suratlarini', 'foto',
+  'photo', 'photos', 'picture', 'pictures', 'image', 'images', 'video', 'videos',
+  'videolar', 'videolarni', 'vidyo', 'rolik', 'akkaunt', 'akkauntga', 'akkauntimga',
+  'hisob', 'hisobga', 'hisobimga',
+]);
+
+function findTgAutoMediaMention(lower) {
+  const rx = new RegExp(
+    "\\b(?:(?:rasm|surat|foto|photo|vidyo|video|rolik)(?:lar\\w*|ni|im\\w*|in\\w*|dagi|ga|s|si)?|(?:picture|image)s?)\\b",
+    'giu',
+  );
+  let m;
+  while ((m = rx.exec(lower))) {
+    const word = m[0].toLowerCase();
+    const type = /^(?:video|vidyo|rolik)/.test(word) ? 'video' : 'photo';
+    return { index: m.index, end: m.index + m[0].length, type, word };
+  }
+  return null;
+}
+
+function findTgAutoLimitMatches(lower) {
+  const matches = [];
+  const rx = /\b(\d{1,3})\s*(?:ta|dona)\w*\b/giu;
+  let m;
+  while ((m = rx.exec(lower))) {
+    matches.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      value: Number(m[1]),
+      kind: 'limit',
+    });
+  }
+  return matches;
+}
+
+function findTgAutoTarget(lower) {
+  const noun = '(?:akkaunt\\w*|hisob\\w*|account\\w*)';
+  const found = [];
+  const add = (re, build) => {
+    let m;
+    while ((m = re.exec(lower))) {
+      found.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        spec: build(m),
+        text: m[0],
+        kind: 'target',
+      });
+      if (m[0].length === 0) re.lastIndex += 1;
+    }
+  };
+  add(
+    new RegExp(`\\b([1-5])\\s*(?:-\\s*)?(?:chi|inchi|nchi)?\\s*[-\\s]?\\s*${noun}\\b`, 'giu'),
+    (m) => ({ kind: 'index', value: Number(m[1]) }),
+  );
+  const wordNum = {
+    birinchi: 1,
+    ikkinchi: 2,
+    uchinchi: 3,
+    "to'rtinchi": 4,
+    tortinchi: 4,
+    beshinchi: 5,
+  };
+  add(
+    new RegExp(
+      `\\b(birinchi|ikkinchi|uchinchi|to['’ʻ]?rtinchi|tortinchi|beshinchi)\\s+${noun}\\b`,
+      'giu',
+    ),
+    (m) => ({
+      kind: 'index',
+      value: wordNum[m[1].toLowerCase().replace(/[’ʻ`]/g, "'")] || 0,
+    }),
+  );
+  add(new RegExp(`\\b(?:boshqa|other)\\s+${noun}\\b`, 'giu'), () => ({ kind: 'other' }));
+  add(
+    new RegExp(
+      "\\b(?:o['’ʻ]?zimga|o['’ʻ]?z(?:im)?\\s+(?:akkaunt\\w*|hisob\\w*)|shu\\s+(?:akkaunt\\w*|hisob\\w*)|menga|my\\s+account\\w*)\\b",
+      'giu',
+    ),
+    () => ({ kind: 'self' }),
+  );
+  add(/@([a-z][a-z0-9_]{3,31})\b/giu, (m) => ({ kind: 'username', value: m[1].toLowerCase() }));
+  if (!found.length) return null;
+  found.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
+  return { spec: found[0].spec, matches: found };
+}
+
+function extractTgAutoKeyword(original, lower, saved, media, target, limits) {
+  const savedEnd = saved.index + saved[0].length;
+  const start = saved.index < media.index ? savedEnd : 0;
+  const end = media.index;
+  if (end <= start) return '';
+  let chunkLower = lower.slice(start, end);
+  let chunkOrig = original.slice(start, end);
+  const removals = [...(target?.matches || []), ...(limits || [])]
+    .map((m) => ({ start: m.start - start, end: m.end - start }))
+    .filter((s) => s.end > 0 && s.start < chunkLower.length)
+    .sort((a, b) => a.start - b.start);
+  if (removals.length) {
+    const charsLower = chunkLower.split('');
+    const charsOrig = chunkOrig.split('');
+    for (const s of removals) {
+      const a = Math.max(0, s.start);
+      const b = Math.min(charsLower.length, s.end);
+      for (let i = a; i < b; i += 1) {
+        charsLower[i] = ' ';
+        charsOrig[i] = ' ';
+      }
+    }
+    chunkLower = charsLower.join('');
+    chunkOrig = charsOrig.join('');
+  }
+  const tokenRx = /[\p{L}\p{N}][\p{L}\p{N}'’ʻ_-]*/gu;
+  const tokens = [];
+  let m;
+  while ((m = tokenRx.exec(chunkOrig))) {
+    tokens.push({ text: m[0], lower: m[0].toLowerCase().replace(/[’ʻ`]/g, "'") });
+  }
+  const isStop = (t) => TG_AUTO_STOPWORDS.has(t.lower);
+  while (tokens.length && isStop(tokens[0])) tokens.shift();
+  while (tokens.length && isStop(tokens[tokens.length - 1])) tokens.pop();
+  const cleaned = tokens
+    .map((t) => t.text)
+    .join(' ')
+    .replace(/^[\s'"`«».,;:!?()\-–—]+|[\s'"`«».,;:!?()\-–—]+$/g, '')
+    .trim();
+  return cleaned.slice(0, 60);
+}
+
+/**
+ * Matndan Telegram media avtomatikasi buyrug'ini aniqlaydi. Faqat quyidagi
+ * tarkibiy qismlar birga bo'lsagina ishlaydi: (1) saqlangan xabarlar manbasi,
+ * (2) media turi (rasm/video), (3) yuborish fe'li. AI erkin matniga tayanmaydi.
+ */
+export function parseTelegramAutomationAction(text) {
+  const original = normalizeUzbekText(text);
+  if (!original) return null;
+  const lower = original.toLowerCase();
+  const saved = TG_AUTO_SAVED_RE.exec(lower);
+  if (!saved) return null;
+  if (!TG_AUTO_SEND_RE.test(lower)) return null;
+  const media = findTgAutoMediaMention(lower);
+  if (!media) return null;
+  const target = findTgAutoTarget(lower);
+  const limits = findTgAutoLimitMatches(lower);
+  const keyword = extractTgAutoKeyword(original, lower, saved, media, target, limits);
+  const limitHit = limits.find((x) => x.value >= 1 && x.value <= 999);
+  const limit = Math.max(1, Math.min(TG_AUTO_MAX_MEDIA, Number(limitHit?.value) || TG_AUTO_MAX_MEDIA));
+  return {
+    type: 'tgmedia',
+    keyword,
+    mediaType: media.type,
+    limit,
+    target: target?.spec || null,
+  };
+}
+
+/** Kalit so'zning barcha so'zlari matnda bor-yo'qligini tinish belgilaridan qat'i nazar tekshiradi. */
+export function tgAutoMatchKeyword(text, keyword) {
+  const norm = (v) =>
+    normalizeUzbekText(v || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  const kw = norm(keyword);
+  if (!kw) return true;
+  const hay = ` ${norm(text)} `;
+  return kw
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((tok) => hay.includes(` ${tok}`) || hay.includes(tok));
+}
+
+/** Bitta ulangan akkauntning Saved Messages'idan rasm/video qidiradi (yangi xabarlardan). */
+export async function searchSavedMediaWithClient(client, opts = {}) {
+  const limit = Math.max(
+    1,
+    Math.min(TG_AUTO_MAX_MEDIA, Number(opts.limit) || TG_AUTO_MAX_MEDIA),
+  );
+  const scanLimit = Math.max(
+    20,
+    Math.min(2000, Number(opts.scanLimit) || TG_AUTO_SCAN_LIMIT),
+  );
+  const type = opts.mediaType === 'video' ? 'video' : 'photo';
+  const keyword = String(opts.keyword || '').trim().slice(0, 60);
+  const iterOpts = { limit: scanLimit };
+  if (keyword) iterOpts.search = keyword;
+  const items = [];
+  for await (const m of client.iterMessages('me', iterOpts)) {
+    if (!m || m.action) continue;
+    if (type === 'photo' && !m.photo) continue;
+    if (type === 'video' && !m.video) continue;
+    const caption = String(m.text ?? m.message ?? '').replace(/\s+/g, ' ').trim();
+    if (keyword && !tgAutoMatchKeyword(caption, keyword)) continue;
+    items.push({
+      id: m.id,
+      kind: type,
+      caption: caption.slice(0, 300),
+      date: toUnixMs(m.date) || 0,
+    });
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+/**
+ * Manzil akkauntni faqat ulangan egasining akkauntlari orasidan topadi.
+ * target: {kind:'index',value} | {kind:'other'} | {kind:'self'} | {kind:'username',value} | null
+ */
+export function resolveTelegramAutomationTarget(target, { accounts = [], issuerId = '' } = {}) {
+  const id = String(issuerId || '');
+  const issuer = accounts.find((a) => String(a.id) === id) || null;
+  if (!issuer) {
+    return {
+      ok: false,
+      error: "Bu amal faqat ulangan shaxsiy akkauntlaringizdan yuborilganda ishlaydi.",
+    };
+  }
+  if (!target || !target.kind) {
+    return {
+      ok: false,
+      error:
+        "Qaysi akkauntga yuborishni ham yozing: masalan, «2-chi akkauntimga yubor» yoki @username.",
+    };
+  }
+  let acc = null;
+  if (target.kind === 'self') {
+    return {
+      ok: false,
+      error:
+        "Manba — hozirgi akkauntingizning saqlangan xabarlari. Boshqa akkauntni manzil qilib tanlang (masalan, «2-chi akkauntimga»).",
+    };
+  }
+  if (target.kind === 'other') {
+    const others = accounts.filter((a) => String(a.id) !== id);
+    if (others.length === 1) acc = others[0];
+    else if (others.length > 1) {
+      return {
+        ok: false,
+        error:
+          "Bir nechta akkaunt bor — qaysi biriga yuborishni raqami bilan yozing (masalan, «2-chi akkauntimga»).",
+      };
+    } else return { ok: false, error: "Boshqa ulangan akkaunt topilmadi." };
+  } else if (target.kind === 'index') {
+    const idx = Number(target.value);
+    acc = accounts.find((a) => Number(a.index) === idx) || null;
+    if (!acc) {
+      return { ok: false, error: `${idx}-chi akkaunt ulanmagan yoki sessiyasi ishlamayapti.` };
+    }
+  } else if (target.kind === 'username') {
+    const uname = String(target.value || '').replace(/^@/, '').toLowerCase();
+    acc = accounts.find((a) => String(a.username || '').toLowerCase() === uname) || null;
+    if (!acc) {
+      return {
+        ok: false,
+        error: `@${uname} ulangan akkauntlaringiz orasida topilmadi. Faqat o'z akkauntlaringizga yuborish mumkin.`,
+      };
+    }
+  } else {
+    return { ok: false, error: 'Manzil akkauntini tushunmadim.' };
+  }
+  if (String(acc.id) === id) {
+    return {
+      ok: false,
+      error:
+        "Manba va manzil bir xil akkaunt. Boshqa akkauntni tanlang (masalan, «2-chi akkauntimga»).",
+    };
+  }
+  return { ok: true, target: acc, issuer };
+}
+
+export function tgAccountLabel(acc) {
+  if (!acc) return "Noma'lum";
+  const uname = acc.username ? `@${acc.username}` : `ID ${acc.id}`;
+  const idx = acc.index ? `${acc.index}-chi akkaunt` : '';
+  return idx ? `${idx} (${uname})` : uname;
+}
+
+export function formatTelegramAutomationPreview(plan, token) {
+  const items = Array.isArray(plan?.items) ? plan.items : [];
+  const lines = [
+    items.length ? `🔎 <b>Topilgan media (${items.length} ta)</b>` : '😕 <b>Media topilmadi</b>',
+    '',
+    `<blockquote>📦 Manba: ${escapeHtml(tgAccountLabel(plan?.source))}\n` +
+      `🔍 Kalit so'z: ${plan?.keyword ? escapeHtml(plan.keyword) : "yo'q (barcha media)"}\n` +
+      `🖼 Tur: ${plan?.mediaType === 'video' ? 'video' : 'rasm'} · chegara: ${Number(plan?.limit) || TG_AUTO_MAX_MEDIA} ta\n` +
+      `🎯 Manzil: ${escapeHtml(tgAccountLabel(plan?.target))}</blockquote>`,
+  ];
+  if (items.length) {
+    lines.push('', `<b>Ro'yxat:</b>`);
+    items.slice(0, 10).forEach((it, i) => {
+      const cap = String(it.caption || '').replace(/\s+/g, ' ').trim();
+      lines.push(`${i + 1}. ${it.kind === 'video' ? '🎬' : '🖼'} ${escapeHtml(shortText(cap || 'izohsiz', 70))}`);
+    });
+    if (items.length > 10) lines.push(`… va yana ${items.length - 10} ta media`);
+    lines.push(
+      '',
+      "⚠️ <i>Yuborishdan oldin ro'yxatni tekshiring. Tasdiqlagach media boshqa akkauntga yo'naltiriladi.</i>",
+    );
+  }
+  const keyboard = items.length
+    ? [
+        [{ text: `✅ Yuborish (${items.length} ta)`, callback_data: `tgauto:send:${token}` }],
+        [{ text: '❌ Bekor qilish', callback_data: `tgauto:cancel:${token}` }],
+      ]
+    : [[{ text: '✖️ Yopish', callback_data: `tgauto:cancel:${token}` }]];
+  return { text: lines.join('\n'), keyboard };
+}
+
+export function validateTgAutoPending(pending, { chatId = '', nowMs = Date.now() } = {}) {
+  if (!pending || !pending.plan || !Array.isArray(pending.plan.items)) {
+    return 'Bu amal eskirgan yoki allaqachon bajarilgan. Buyruqni qaytadan yuboring.';
+  }
+  if (String(pending.chatId) !== String(chatId)) {
+    return "Bu amal boshqa suhbatga tegishli.";
+  }
+  if (nowMs - Number(pending.createdAt || 0) > TG_AUTO_PENDING_TTL_MS) {
+    return 'Tasdiqlash muddati tugadi (10 daqiqa). Buyruqni qaytadan yuboring.';
+  }
+  const items = pending.plan.items;
+  if (!items.length || items.length > TG_AUTO_MAX_MEDIA) {
+    return "Media ro'yxati yaroqsiz yoki ruxsat etilgan chegaradan oshgan.";
+  }
+  return '';
+}
+
+export function pruneTgAutoPending(nowMs = Date.now()) {
+  for (const [token, p] of tgAutoPending) {
+    if (!p || nowMs - Number(p.createdAt || 0) > TG_AUTO_PENDING_TTL_MS) {
+      tgAutoPending.delete(token);
+    }
+  }
+  while (tgAutoPending.size > TG_AUTO_MAX_PENDING) {
+    const oldest = tgAutoPending.keys().next().value;
+    if (oldest === undefined) break;
+    tgAutoPending.delete(oldest);
+  }
+}
+
+/**
+ * Saved Messages'dagi media xabarlarini boshqa akkauntga forward qiladi.
+ * client — manba akkauntning ulangan TelegramClient'i, target — manzil akkaunti.
+ */
+export async function forwardSavedMessagesWithClient(client, target, ids, opts = {}) {
+  const chunkSize = Math.max(1, Math.min(20, Number(opts.chunkSize || TG_AUTO_CHUNK) || TG_AUTO_CHUNK));
+  const list = (Array.isArray(ids) ? ids : [])
+    .filter((id) => id !== null && id !== undefined && Number.isFinite(Number(id)))
+    .slice(0, TG_AUTO_MAX_MEDIA);
+  const peer = target?.username
+    ? String(target.username).replace(/^@/, '')
+    : String(target?.id || '');
+  if (!peer) return { ok: false, sent: 0, failed: list.length, errors: ['Manzil akkaunt aniqlanmadi.'] };
+  if (!list.length) return { ok: false, sent: 0, failed: 0, errors: ["Yuborish uchun media yo'q."] };
+  let sent = 0;
+  const errors = [];
+  for (let i = 0; i < list.length; i += chunkSize) {
+    const chunk = list.slice(i, i + chunkSize);
+    try {
+      await client.forwardMessages(peer, { messages: chunk, fromPeer: 'me' });
+      sent += chunk.length;
+    } catch (err) {
+      errors.push(`guruh: ${String(err?.message || err).slice(0, 140)}`);
+      // Bitta xato butun guruhni to'xtatmasligi uchun yakka-yakka urinamiz
+      for (const id of chunk) {
+        try {
+          await client.forwardMessages(peer, { messages: [id], fromPeer: 'me' });
+          sent += 1;
+        } catch (err2) {
+          errors.push(`media ${id}: ${String(err2?.message || err2).slice(0, 140)}`);
+        }
+      }
+    }
+  }
+  const failed = list.length - sent;
+  return { ok: failed === 0 && sent > 0, sent, failed, errors: errors.slice(0, 5) };
+}
+
+/** Tasdiqlangan reja bo'yicha ulangan akkauntlar orqali media yuboradi. */
+export async function executeTelegramMediaPlan(plan, accounts = [], opts = {}) {
+  const source = accounts.find((a) => String(a.id) === String(plan?.source?.id));
+  const target = accounts.find((a) => String(a.id) === String(plan?.target?.id));
+  if (!source || !target) {
+    return {
+      ok: false,
+      sent: 0,
+      failed: 0,
+      errors: ['Kerakli akkaunt sessiyasi ulanmadi. Railway sessiyalarini tekshiring.'],
+    };
+  }
+  if (String(source.id) === String(target.id)) {
+    return { ok: false, sent: 0, failed: 0, errors: ['Manba va manzil bir xil akkaunt.'] };
+  }
+  const ids = (plan.items || []).map((it) => it.id);
+  return forwardSavedMessagesWithClient(source.client, target, ids, opts);
+}
+
+/** Manzil va qidiruv rejasini tuzadi (testlarda accounts mock bilan beriladi). */
+export async function planTelegramMediaAutomation(action, issuerChatId, accounts = [], opts = {}) {
+  if (!action || action.type !== 'tgmedia') {
+    return { ok: false, error: "Noto'g'ri buyruq." };
+  }
+  const resolved = resolveTelegramAutomationTarget(action.target, {
+    accounts,
+    issuerId: issuerChatId,
+  });
+  if (!resolved.ok) return { ok: false, error: resolved.error };
+  const source = resolved.issuer;
+  const target = resolved.target;
+  const keyword = String(action.keyword || '').trim().slice(0, 60);
+  const limit = Math.max(
+    1,
+    Math.min(TG_AUTO_MAX_MEDIA, Number(action.limit) || TG_AUTO_MAX_MEDIA),
+  );
+  let items = [];
+  try {
+    items = await searchSavedMediaWithClient(source.client, {
+      keyword,
+      mediaType: action.mediaType,
+      limit,
+      scanLimit: opts.scanLimit || TG_AUTO_SCAN_LIMIT,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Saqlangan xabarlarni o'qishda xatolik: ${String(err?.message || err).slice(0, 160)}`,
+    };
+  }
+  return {
+    ok: true,
+    plan: {
+      issuerChatId: String(issuerChatId),
+      source: {
+        index: source.index,
+        id: String(source.id),
+        username: source.username || '',
+        name: source.name || '',
+      },
+      target: {
+        index: target.index,
+        id: String(target.id),
+        username: target.username || '',
+        name: target.name || '',
+      },
+      keyword,
+      mediaType: action.mediaType === 'video' ? 'video' : 'photo',
+      limit,
+      items,
+    },
+  };
+}
+
+async function connectTelegramAutomationAccounts() {
+  const out = { accounts: [], errors: [], configured: false };
+  if (!tgSyncConfigured()) return out;
+  out.configured = true;
+  let TelegramClient = null;
+  let StringSession = null;
+  try {
+    ({ TelegramClient } = await import('teleproto'));
+    ({ StringSession } = await import('teleproto/sessions'));
+  } catch (err) {
+    out.errors.push(String(err?.message || err));
+    return out;
+  }
+  for (let i = 0; i < TELEGRAM_SESSIONS.length; i += 1) {
+    let client = null;
+    try {
+      client = new TelegramClient(
+        new StringSession(TELEGRAM_SESSIONS[i]),
+        Number(TELEGRAM_API_ID),
+        TELEGRAM_API_HASH,
+        { connectionRetries: 1, useWSS: false, autoReconnect: false },
+      );
+      await client.connect();
+      if (!(await client.isUserAuthorized())) {
+        out.errors.push(`session_${i + 1}_unauthorized`);
+        try {
+          await client.disconnect();
+        } catch {
+          // allaqachon uzilgan
+        }
+        continue;
+      }
+      const me = await client.getMe();
+      const username = me?.username ? String(me.username).replace(/^@/, '') : '';
+      out.accounts.push({
+        index: i + 1,
+        id: String(me.id),
+        username,
+        name: [me.firstName, me.lastName].filter(Boolean).join(' ') || username || `ID ${me.id}`,
+        client,
+      });
+    } catch (err) {
+      out.errors.push(String(err?.message || err).slice(0, 120));
+      try {
+        await client?.disconnect();
+      } catch {
+        // ulanish allaqachon uzilgan bo'lishi mumkin
+      }
+    }
+  }
+  return out;
+}
+
+async function closeTelegramAutomationAccounts(accounts = []) {
+  for (const acc of accounts) {
+    try {
+      await acc?.client?.disconnect();
+    } catch {
+      // allaqachon uzilgan
+    }
+  }
+}
+
+async function handleTelegramAutomation(chatId, action) {
+  if (!isOwnerChat(chatId)) {
+    await sendMessage(chatId, "⛔ Bu amal faqat bot egasining hisoblari uchun.");
+    return;
+  }
+  if (!tgSyncConfigured()) {
+    await sendMessage(
+      chatId,
+      "📱 Bu buyruq uchun userbot sessiyalari sozlanmagan (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_* kerak).",
+    );
+    return;
+  }
+  if (!action.target) {
+    await sendMessage(
+      chatId,
+      "🎯 Qaysi akkauntga yuborishni ham yozing: masalan, «… 2-chi akkauntimga yubor» yoki @username.",
+    );
+    return;
+  }
+  if (tgAutoBusy) {
+    await sendMessage(
+      chatId,
+      "⏳ Oldingi media amali hali tugamadi. Birozdan so'ng qayta urinib ko'ring.",
+    );
+    return;
+  }
+  tgAutoBusy = true;
+  let accounts = [];
+  try {
+    const conn = await connectTelegramAutomationAccounts();
+    accounts = conn.accounts || [];
+    if (!accounts.length) {
+      await sendMessage(
+        chatId,
+        "❌ Ulangan userbot sessiyalaridan birortasi ham ishlamadi. Railway'dagi sessiyalarni tekshiring.",
+      );
+      return;
+    }
+    const planned = await planTelegramMediaAutomation(action, chatId, accounts);
+    if (!planned.ok) {
+      await sendMessage(chatId, `⚠️ ${escapeHtml(planned.error)}`);
+      return;
+    }
+    const plan = planned.plan;
+    pruneTgAutoPending();
+    const token = crypto.randomBytes(8).toString('hex');
+    if (!plan.items.length) {
+      await sendMessage(
+        chatId,
+        `😕 <b>Topilmadi</b>\n\n<blockquote>📦 Manba: ${escapeHtml(tgAccountLabel(plan.source))}\n` +
+          `🔍 Kalit so'z: ${plan.keyword ? escapeHtml(plan.keyword) : "yo'q"}\n` +
+          `🖼 Tur: ${plan.mediaType === 'video' ? 'video' : 'rasm'}\n\n` +
+          "Saqlangan xabarlarda mos media topilmadi.</blockquote>",
+      );
+      return;
+    }
+    tgAutoPending.set(token, { chatId: String(chatId), createdAt: Date.now(), plan });
+    const view = formatTelegramAutomationPreview(plan, token);
+    await sendMessage(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+    console.log(
+      `📤 TG media avtomatikasi: chat=${chatId}, manba=${plan.source.username || plan.source.id}, ` +
+        `manzil=${plan.target.username || plan.target.id}, topildi=${plan.items.length}, ` +
+        `kalit=${plan.keyword || '-'}`,
+    );
+  } catch (err) {
+    console.error('TG media avtomatikasi xatosi:', redactSecrets(err));
+    await sendMessage(
+      chatId,
+      `❌ Media qidirishda xatolik: ${escapeHtml(String(err?.message || 'xatolik').slice(0, 160))}`,
+    );
+  } finally {
+    await closeTelegramAutomationAccounts(accounts);
+    tgAutoBusy = false;
+  }
+}
+
 export function formatDigest({
   name,
   dateStr,
@@ -3494,6 +4329,12 @@ export function buildHelpText() {
     '• <code>/parollar</code> — parollar seyfi',
     '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
     '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
+    '',
+    '📤 <b>SAQLANGAN XABARLARDAN MEDIA YUBORISH</b>',
+    "• Masalan: «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor» (matn yoki ovoz)",
+    "• Faqat o'z ulangan akkauntlaringiz o'rtasida; avval ro'yxat ko'rsatiladi, «✅ Yuborish» bilan tasdiqlaysiz",
+    "• Bir buyruqda ko'pi bilan 30 ta media; tasdiqlash 10 daqiqa amal qiladi",
+    '',
     '• <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
     '',
     "<blockquote>💡 Maslahat: shunchaki savolingizni yozing — AI darhol javob beradi.</blockquote>",
@@ -3717,6 +4558,15 @@ function registerHandlers() {
       return;
     }
 
+    const lock = getLoginLock(chatId);
+    if (lock.locked) {
+      await sendMessage(
+        chatId,
+        `⏳ <b>Kirish vaqtincha bloklangan</b>\n\nJuda ko'p noto'g'ri urinish. Iltimos, ${Math.ceil(lock.retryAfterSec / 60)} daqiqadan so'ng /start orqali qayta urinib ko'ring.`,
+      );
+      return;
+    }
+
     user.waitingForPassword = true;
     user.loginAttempts = 0;
 
@@ -3749,11 +4599,22 @@ Bu botga kirish uchun parol kerak.
           await sendMessage(chatId, "🔑 Parolni matn ko'rinishida kiriting.");
           return;
         }
+        const lock = getLoginLock(chatId);
+        if (lock.locked) {
+          user.waitingForPassword = false;
+          user.loginAttempts = 0;
+          await sendMessage(
+            chatId,
+            `⏳ <b>Kirish vaqtincha bloklangan</b>\n\nIltimos, ${Math.ceil(lock.retryAfterSec / 60)} daqiqadan so'ng /start orqali qayta urinib ko'ring.`,
+          );
+          return;
+        }
         if (checkLoginPassword(text)) {
           user.authenticated = true;
           user.sessionStart = Date.now();
           user.waitingForPassword = false;
           user.loginAttempts = 0;
+          clearLoginGuard(chatId);
 
           // Ertalabki xabar va kunlik hisobot obunachisiga qo'shamiz
           const existing = subscribers[chatId];
@@ -3779,22 +4640,19 @@ Bu botga kirish uchun parol kerak.
           await sendWelcomeMessage(chatId, msg.from?.first_name || 'Foydalanuvchi');
         } else {
           user.loginAttempts++;
-          if (user.loginAttempts >= 3) {
+          const guard = registerFailedLogin(chatId);
+          if (guard.locked) {
             user.waitingForPassword = false;
+            user.loginAttempts = 0;
             await sendMessage(
               chatId,
-              `
-❌ <b>Kirish rad etildi</b>
-
-3 marta noto'g'ri parol kiritildi.
-
-Qayta urinish uchun /start yuboring.
-              `.trim(),
+              `❌ <b>Kirish vaqtincha bloklandi</b>\n\n${LOGIN_MAX_ATTEMPTS} marta noto'g'ri parol kiritildi.\n\nQayta urinish uchun ${Math.ceil(guard.retryAfterSec / 60)} daqiqadan so'ng /start yuboring.`,
             );
           } else {
+            const left = Math.max(1, LOGIN_MAX_ATTEMPTS - user.loginAttempts);
             await sendMessage(
               chatId,
-              `❌ Noto'g'ri parol!\n\nQolgan urinishlar: ${3 - user.loginAttempts}\n\n🔑 Qayta parol kiriting:`,
+              `❌ Noto'g'ri parol!\n\nQolgan urinishlar: ${left}\n\n🔑 Qayta parol kiriting:`,
             );
           }
         }
@@ -3816,6 +4674,7 @@ Qayta urinish uchun /start yuboring.
       if (voiceMedia) {
         if (
           user.waitingForAdminPassword ||
+          user.waitingForAdminCurrentPassword ||
           user.waitingForAdminConfirm ||
           user.waitingForVaultValue
         ) {
@@ -3875,11 +4734,43 @@ Qayta urinish uchun /start yuboring.
         }
       }
 
-      // Yashirin admin sozlamalari: tizimga kirgan har qanday hisobdan ochiladi (ovozdan emas)
+      // Yashirin admin sozlamalari: faqat bot egasi hisobidan va joriy parolni qayta
+      // tasdiqlagandan keyin ochiladi (ovozdan emas).
       if (!fromVoice && isAdminSettingsTrigger(text)) {
         resetWaitingStates(user);
         await deleteUserMessage(chatId, msg.message_id);
+        if (!isOwnerChat(chatId)) {
+          await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
+          return;
+        }
         const view = buildAdminSettingsView();
+        await sendMessage(chatId, view.text, {
+          reply_markup: { inline_keyboard: view.keyboard },
+        });
+        return;
+      }
+
+      // Admin: joriy parolni tasdiqlash
+      if (user.waitingForAdminCurrentPassword) {
+        await deleteUserMessage(chatId, msg.message_id);
+        user.waitingForAdminCurrentPassword = false;
+        if (!isOwnerChat(chatId)) {
+          resetWaitingStates(user);
+          await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
+          return;
+        }
+        if (!checkLoginPassword(text)) {
+          resetWaitingStates(user);
+          const view = buildAdminSettingsView();
+          await sendMessage(
+            chatId,
+            "❌ <b>Joriy parol noto'g'ri.</b>\n\n<blockquote>Parol o'zgartirilmadi.</blockquote>",
+            { reply_markup: { inline_keyboard: view.keyboard } },
+          );
+          return;
+        }
+        user.waitingForAdminPassword = true;
+        const view = buildAdminPasswordPromptView();
         await sendMessage(chatId, view.text, {
           reply_markup: { inline_keyboard: view.keyboard },
         });
@@ -3889,6 +4780,11 @@ Qayta urinish uchun /start yuboring.
       // Admin: yangi kirish parolini kiritish
       if (user.waitingForAdminPassword) {
         await deleteUserMessage(chatId, msg.message_id);
+        if (!isOwnerChat(chatId)) {
+          resetWaitingStates(user);
+          await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
+          return;
+        }
         const error = validateNewLoginPassword(text);
         if (error) {
           const view = buildAdminPasswordPromptView();
@@ -3920,6 +4816,11 @@ Qayta urinish uchun /start yuboring.
         user.waitingForAdminConfirm = false;
         user.pendingAdminPassword = null;
         await deleteUserMessage(chatId, msg.message_id);
+        if (!isOwnerChat(chatId)) {
+          resetWaitingStates(user);
+          await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
+          return;
+        }
         if (!pending || text.trim() !== pending) {
           const view = buildAdminSettingsView();
           await sendMessage(
@@ -3938,6 +4839,7 @@ Qayta urinish uchun /start yuboring.
           return;
         }
         resetWaitingStates(user);
+        clearLoginGuard(chatId);
         rotateSessionsAfterPasswordChange(chatId);
         await saveStateNow();
         await sendMessage(
@@ -4209,6 +5111,21 @@ Yangi o'yin uchun /game yuboring.
         return;
       }
 
+      // Shaxsiy Telegram avtomatikasi: saqlangan xabarlardan media topib boshqa akkauntga yuborish.
+      // Niyat faqat tuzilmaviy parser bilan tasdiqlanadi (AI erkin matni emas).
+      const tgAutoAction = parseTelegramAutomationAction(text);
+      if (tgAutoAction) {
+        await handleTelegramAutomation(chatId, tgAutoAction);
+        return;
+      }
+      if (fromVoice && voiceIntent?.type === 'tgmedia') {
+        await sendMessage(
+          chatId,
+          "🎙 Buyruqni tushunmadim. Masalan: «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor».",
+        );
+        return;
+      }
+
       // Tipik o'zbekcha buyruq iboralari (matn yoki ovozdan): vazifa/yozuv/eslatma
       const action =
         fromVoice && voiceIntent && ['todo', 'note', 'reminder'].includes(voiceIntent.type)
@@ -4260,7 +5177,7 @@ Yangi o'yin uchun /game yuboring.
       // Oddiy xabar — to'g'ridan-to'g'ri AI ga
       await sendAIAnswer(chatId, text);
     } catch (err) {
-      console.error('Xabar qayta ishlash xatosi:', err);
+      console.error('Xabar qayta ishlash xatosi:', redactSecrets(err));
     }
   });
 
@@ -4281,6 +5198,11 @@ Yangi o'yin uchun /game yuboring.
 
       if (data.startsWith('admin:')) {
         const [, action] = data.split(':');
+        if (!isOwnerChat(chatId)) {
+          resetWaitingStates(user);
+          await safeAnswerCallback(query, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.", true);
+          return;
+        }
         if (action === 'menu') {
           resetWaitingStates(user);
           await safeAnswerCallback(query);
@@ -4289,9 +5211,9 @@ Yangi o'yin uchun /game yuboring.
         }
         if (action === 'pass') {
           resetWaitingStates(user);
-          user.waitingForAdminPassword = true;
+          user.waitingForAdminCurrentPassword = true;
           await safeAnswerCallback(query);
-          await editOrSendCallback(chatId, query, buildAdminPasswordPromptView());
+          await editOrSendCallback(chatId, query, buildAdminCurrentPasswordPromptView());
           return;
         }
         if (action === 'close') {
@@ -4315,6 +5237,113 @@ Yangi o'yin uchun /game yuboring.
             } catch {
               // Eski xabar tahrirlanmasa ham bo'ldi
             }
+          }
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
+      if (data.startsWith('tgauto:')) {
+        const [, action, token] = data.split(':');
+        pruneTgAutoPending();
+        const previewMsg = query?.message;
+        if (action === 'cancel') {
+          const pending = token ? tgAutoPending.get(token) : null;
+          if (pending && String(pending.chatId) !== String(chatId)) {
+            await safeAnswerCallback(query, "Bu amal boshqa suhbatga tegishli.", true);
+            return;
+          }
+          if (token && pending) tgAutoPending.delete(token);
+          await safeAnswerCallback(query, 'Bekor qilindi');
+          if (previewMsg?.message_id) {
+            try {
+              await bot.editMessageText('❌ Media yuborish bekor qilindi.', {
+                chat_id: chatId,
+                message_id: previewMsg.message_id,
+                reply_markup: { inline_keyboard: [] },
+              });
+            } catch {
+              try {
+                await bot.editMessageReplyMarkup(
+                  { inline_keyboard: [] },
+                  { chat_id: chatId, message_id: previewMsg.message_id },
+                );
+              } catch {
+                // xabar eskirgan bo'lishi mumkin
+              }
+            }
+          }
+          return;
+        }
+        if (action === 'send') {
+          const pending = token ? tgAutoPending.get(token) : null;
+          const invalid = validateTgAutoPending(pending, { chatId, nowMs: Date.now() });
+          if (invalid) {
+            if (token && pending && String(pending.chatId) === String(chatId)) {
+              tgAutoPending.delete(token);
+            }
+            await safeAnswerCallback(query, invalid, true);
+            if (previewMsg?.message_id) {
+              try {
+                await bot.editMessageReplyMarkup(
+                  { inline_keyboard: [] },
+                  { chat_id: chatId, message_id: previewMsg.message_id },
+                );
+              } catch {
+                // eskirgan xabar
+              }
+            }
+            return;
+          }
+          // Bir martalik tasdiq: takroriy bosishda ikki marta yuborilmasligi uchun darhol o'chiramiz
+          tgAutoPending.delete(token);
+          if (tgAutoBusy) {
+            tgAutoPending.set(token, pending);
+            await safeAnswerCallback(query, "⏳ Oldingi amal tugamadi, birozdan so'ng urinib ko'ring.", true);
+            return;
+          }
+          tgAutoBusy = true;
+          let accounts = [];
+          try {
+            await safeAnswerCallback(query, '📤 Yuborilmoqda...');
+            const conn = await connectTelegramAutomationAccounts();
+            accounts = conn.accounts || [];
+            const res = await executeTelegramMediaPlan(pending.plan, accounts);
+            const mediaLabel = pending.plan.mediaType === 'video' ? 'video' : 'rasm';
+            if (res.ok) {
+              await editOrSendCallback(chatId, query, {
+                text:
+                  `✅ <b>Yuborildi!</b>\n\n<blockquote>📦 ${escapeHtml(tgAccountLabel(pending.plan.source))} → 🎯 ${escapeHtml(tgAccountLabel(pending.plan.target))}\n` +
+                  `📨 ${res.sent} ta ${mediaLabel} muvaffaqiyatli yo'naltirildi.</blockquote>`,
+                keyboard: [],
+              });
+              console.log(
+                `✅ TG media yuborildi: chat=${chatId}, ${res.sent} ta, ` +
+                  `${pending.plan.source.username || pending.plan.source.id} → ${pending.plan.target.username || pending.plan.target.id}`,
+              );
+            } else {
+              const detail = (res.errors || [])
+                .slice(0, 2)
+                .map((s) => escapeHtml(String(s).slice(0, 140)))
+                .join('\n');
+              const head = res.sent
+                ? `⚠️ <b>Qisman yuborildi</b>\n\n✅ ${res.sent} ta yuborildi, ❌ ${res.failed || 0} ta yuborilmadi.`
+                : '❌ <b>Yuborilmadi</b>\n\nHech qaysi media yuborilmadi.';
+              await editOrSendCallback(chatId, query, {
+                text: head + (detail ? `\n<blockquote>${detail}</blockquote>` : ''),
+                keyboard: [],
+              });
+            }
+          } catch (err) {
+            console.error('TG media yuborish xatosi:', redactSecrets(err));
+            await editOrSendCallback(chatId, query, {
+              text: `❌ Media yuborishda xatolik: ${escapeHtml(String(err?.message || 'xatolik').slice(0, 160))}`,
+              keyboard: [],
+            });
+          } finally {
+            await closeTelegramAutomationAccounts(accounts);
+            tgAutoBusy = false;
           }
           return;
         }
@@ -4490,7 +5519,7 @@ Yangi o'yin uchun /game yuboring.
 
       await safeAnswerCallback(query);
     } catch (err) {
-      console.error('Callback query xatosi:', err);
+      console.error('Callback query xatosi:', redactSecrets(err));
       await safeAnswerCallback(query);
     }
   });
@@ -5392,7 +6421,7 @@ function startReminderLoop() {
     if (busy) return;
     busy = true;
     check()
-      .catch((err) => console.error('Eslatma tekshiruvi xatosi:', err))
+      .catch((err) => console.error('Eslatma tekshiruvi xatosi:', redactSecrets(err)))
       .finally(() => { busy = false; });
   }, 20000);
 }
@@ -5570,11 +6599,11 @@ async function main() {
   });
 
   bot.on('polling_error', (error) => {
-    console.error('⚠️ Polling xatosi:', error.code || '', error.message);
+    console.error('⚠️ Polling xatosi:', error.code || '', redactSecrets(error.message));
   });
 
   bot.on('webhook_error', (error) => {
-    console.error('⚠️ Webhook xatosi:', error.message);
+    console.error('⚠️ Webhook xatosi:', redactSecrets(error.message));
   });
 
   registerHandlers();
@@ -5628,11 +6657,11 @@ async function main() {
 }
 
 process.on('uncaughtException', (error) => {
-  console.error('❌ Kutilmagan xatolik:', error);
+  console.error('❌ Kutilmagan xatolik:', redactSecrets(error));
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('❌ Promise xatosi:', reason);
+  console.error('❌ Promise xatosi:', redactSecrets(reason));
 });
 
 process.on('SIGINT', () => {
@@ -5662,7 +6691,7 @@ process.on('SIGTERM', () => {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   main().catch((err) => {
-    console.error('❌ Botni ishga tushirish xatosi:', err);
+    console.error('❌ Botni ishga tushirish xatosi:', redactSecrets(err));
     process.exit(1);
   });
 }

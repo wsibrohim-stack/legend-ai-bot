@@ -85,21 +85,35 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - `BOT_PASSWORD` muhit o'zgaruvchisidan boshlang'ich parol olinadi (standart parol yo'q).
   Render/Railway'da alohida, uzun tasodifiy parol qo'ying.
 - Tizimga kirgandan keyin maxsus yashirin so'z yozilsa «Yashirin sozlamalar» oynasi ochiladi
-  (menyuda va `/help`da ko'rinmaydi). U orqali botga kirish parolini o'zgartirish mumkin:
-  yangi parol ikki marta kiritiladi, xabarlar chatdan o'chiriladi.
+  (menyuda va `/help`da ko'rinmaydi). So'z `ADMIN_SETTINGS_TRIGGER` env orqali o'zgartiriladi
+  (standart `admin917`, lekin u boshqa parol sifatida tanlanmaydi).
+  - Panel **faqat bot egasining hisoblariga** ochiladi (`OWNER_CHAT_ID` / `DIGEST_CHAT_IDS`
+    ro'yxatidagi chat ID'lar; ro'yxat bo'sh bo'lsa — hech kimga). Boshqa obunachiga panel
+    ko'rinmaydi, tugmalari ham ishlamaydi.
+  - Parolni o'zgartirishdan oldin **joriy kirish paroli qayta kiritiladi**, keyin yangi parol
+    ikki marta kiritiladi; xabarlar chatdan o'chiriladi. Ovozli xabar orqali admin so'zini
+    yuborib bo'lmaydi.
 - Bot orqali o'zgartirilgan parol ochiq saqlanmaydi — holatda faqat `scrypt` hash va tuz
   yoziladi. U `BOT_PASSWORD` env parolidan ustun ishlaydi.
 - Parolni tiklash: Railway/Render'dagi `BOT_PASSWORD` env qiymatini o'zgartirib qayta
   deploy qilsangiz, bot env parolini qabul qiladi va eski hash bekor bo'ladi.
 - Parol almashtirilsa, boshqa foydalanuvchilarning sessiyalari bekor qilinadi; joriy sessiya
   davom etadi.
+- **Brute-force himoyasi:** 3 marta ketma-ket noto'g'ri parol kiritilsa chat ID bloklanadi
+  (1 daqiqa, keyingi bloklashlarda 2, 4, ... maksimal 30 daqiqa). Bloklash holati saqlanadi
+  (restartdan keyin ham amal qiladi) va muddat tugagach `/start` orqali qayta uriniladi.
 - `OWNER_CHAT_ID` — asosiy hisob chat ID. Bot shaxsiy foydalanish uchun: barcha Telegram
   hisoblari to'g'ri parol bilan kiradi va bitta umumiy ma'lumot maydonidan foydalanadi
-  (vazifalar, yozuvlar, eslatmalar, seyf, AI suhbati tarixi). Yashirin admin sozlamalari
-  ham tizimga kirgan har qanday hisobdan ochiladi. Eslatma qaysi hisobda qo'shilgan
+  (vazifalar, yozuvlar, eslatmalar, seyf, AI suhbati tarixi). Eslatma qaysi hisobda qo'shilgan
   bo'lsa, o'sha chatga yuboriladi.
 - Kirish 24 soat davom etadi va deploy/restartdan keyin ham saqlanib qoladi; parol
   almashtirilsa eski sessiyalar bekor bo'ladi.
+- **Holatdagi maxfiy jurnallar:** `tgLog` (shaxsiy Telegram yozishmalari) va `chatLog` (bot
+  bilan suhbat) saqlash joyida (GitHub holat repo'si yoki `bot-data.json`) `VAULT_KEY`dan
+  alohida maqsad bilan olingan kalit orqali AES-256-GCM'da shifrlanadi. `VAULT_KEY`
+  o'zgartirilsa ular o'qilmaydi (vazifalar, eslatmalar va boshqa ma'lumotlar saqlanadi).
+- **Jurnallar:** xato/xabar loglarida bot tokeni, parollar, API kalitlari va sessiyalar
+  `[REDACTED]` bilan yashiriladi.
 - Holatni o'qib bo'lmasa (GitHub vaqtincha ishlamasa), bot bo'sh holat bilan ishga
   tushmaydi — xatolik beradi va hosting uni qayta ishga tushiradi. Saqlashlar navbat
   bilan bajariladi (409/422 xatosida qayta uriniladi).
@@ -136,16 +150,44 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
   - **Ertalabki «salom»** (06:00–12:00 orasida birinchi marta, digest hali yuborilmagan
     bo'lsa) — kecha bergan va'dalaringiz/kelishuvlaringiz («hop», «mayli», «boraman», ...)
     va bugungi vazifalaringiz alohida xabar sifatida.
-  - Eski yozuvlar **7 kun** saqlanadi (`tgLog` holatda, holat saqlash joyida), so'ng
-    avtomatik o'chiriladi. Botlar, kanallar va «Saqlangan xabarlar» hisobga olinmaydi.
+  - Eski yozuvlar **7 kun** saqlanadi (`tgLog` holatda), so'ng avtomatik o'chiriladi.
+    Botlar, kanallar va «Saqlangan xabarlar» hisobga olinmaydi.
   - Bot faqat uyg'oq vaqtda (06:00–23:00) va hisobot/digest oldidan sinxronlaydi;
     tunda userbot ulanmaydi (Railway uxlash rejimini buzmaslik uchun).
   - Bot sessiyalarning o'zini ko'rsatmaydi/log qilmaydi — ular faqat env'da turadi.
-    ⚠️ `tgLog` shaxsiy yozishmalarni holat faylida ochiq (shifrlanmagan) saqlaydi;
-    `GH_STATE_TOKEN` sozlangan bo'lsa, repo xususiy bo'lishi shart.
+    `tgLog` va `chatLog` saqlash joyida `VAULT_KEY` orqali shifrlangan holda yoziladi
+    (eski ochiq format ham o'qiladi); `GH_STATE_TOKEN` sozlangan bo'lsa, repo baribir
+    xususiy bo'lishi kerak.
   - **To'liq matn:** `/suhbatlar` (bugun), `/suhbatlar kecha`, `/suhbatlar 2026-12-23`
     yoki `/suhbatlar kecha Aziz` (ism bo'yicha filtr). 7 kundan eski sana bo'lsa
     topilmaydi. Har bir xabar «vaqt · kim · matn» ko'rinishida bo'laklarga bo'lib yuboriladi.
+
+## 📤 Saqlangan xabarlardan media yuborish (userbot avtomatikasi)
+
+O'z ulangan akkauntlaringizning «Saqlangan xabarlari»dan kalit so'zga mos rasm/videolarni
+topib boshqa akkauntingizga yo'naltirish (matn yoki **ovozli xabar** orqali):
+
+> «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor»
+
+- **Manba** — buyruqni yozgan akkauntning «Saqlangan xabarlari». **Manzil** — boshqa
+  ulangan akkaunt: `2-chi akkauntimga` (sessiya tartibi bo'yicha: 1 — `@cs_legenda`,
+  2 — `@AIXX07`), `ikkinchi akkauntga`, `boshqa akkauntga` (faqat bitta boshqa akkaunt
+  bo'lsa), `@username` yoki «Saqlangan xabarlar» nomi. O'ziga yoki begona akkauntga
+  yuborish rad etiladi.
+- **Kalit so'z** — `saqlangan xabarlardan` va media so'zi (`rasm`, `surat`, `foto`, `video`)
+  orasidagi matn (masalan, `PUBG`). Bo'sh bo'lsa — barcha media olinadi. `5 ta ...` kabi
+  son bilan chegaralash mumkin (ko'pi bilan 30 ta, `TELEGRAM_AUTOMATION_MAX_MEDIA`).
+- Bot avval **ro'yxatni ko'rsatadi** (manba, manzil, kalit so'z, topilgan media izohlari)
+  va «✅ Yuborish» / «❌ Bekor qilish» inline tugmalarini beradi. Tasdiq 10 daqiqa amal qiladi,
+  bir marta bosiladi. Yuborish 10 tadan guruhlab `Saved Messages → boshqa akkaunt` forward
+  qilinadi; xatolik bo'lsa yakka-yakka uriniladi.
+- Xavfsizlik: niyat faqat tuzilmaviy parser bilan aniqlanadi (AI erkin javobi bilan emas);
+  faqat tizimga kirgan **bot egasi hisoblari** (`OWNER_CHAT_ID` / `DIGEST_CHAT_IDS`) va
+  faqat userbot sessiyalaridagi o'z akkauntlari o'rtasida ishlaydi. Bir vaqtda bitta
+  vazifa bajariladi, natijada hisobot beriladi.
+- Userbot sessiyalari `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`, `TELEGRAM_SESSION_*` env'larida
+  bo'lishi kerak. `TELEGRAM_AUTOMATION_SCAN_LIMIT` (standart `400`) — manba bo'yicha
+  ko'riladigan eng so'nggi xabarlar soni.
 
 ## ⏰ Eslatmalar
 
@@ -202,7 +244,10 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `TELEGRAM_MESSAGES_PER_DIALOG` | Bir suhbatdan olinadigan eng so'nggi xabarlar soni (standart `400`) |
 | `TELEGRAM_GROUP_MESSAGES_PER_DAY` | Guruh uchun kunlik saqlanadigan xabarlar chegarasi (standart `80`); shaxsiy chatlar `400` |
 | `TELEGRAM_SYNC_INTERVAL_SEC` | Userbot sinxronlash oralig'i, soniyada (standart `900` = 15 daqiqa) |
-| `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
+| `TELEGRAM_AUTOMATION_MAX_MEDIA` | Bitta media yuborish buyrug'ida maks. media soni (`1`–`50`, standart `30`) |
+| `TELEGRAM_AUTOMATION_SCAN_LIMIT` | Media qidirishda ko'riladigan eng so'nggi xabarlar soni (`50`–`1000`, standart `400`) |
+| `ADMIN_SETTINGS_TRIGGER` | Yashirin admin sozlamalari so'zi (standart `admin917`; boshqa parol sifatida tanlanmaydi; faqat egasi hisoblariga ishlaydi) |
+| `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan); shu ro'yxatdagi hisoblar (va `OWNER_CHAT_ID`) bot egasi hisoblanadi |
 | `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
 | `FULL_REPORT_TIME` | Kunlik hisobot vaqti (standart `23:00`) |
@@ -288,4 +333,5 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Eslatmalar: `/reminder [matn]`, `/reminders`
 - Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)
 - Shaxsiy Telegram: `/suhbatlar [bugun|kecha|YYYY-MM-DD] [ism]` (userbot yozishmalarining to'liq matni, 7 kun)
+- Media avtomatikasi: «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor» (matn yoki ovoz; ro'yxatni tasdiqlash tugmasi bilan)
 - Boshqa: `/calc`, `/translate`, `/random`, `/password`, `/game`, `/stats`, `/logout`, `/help`
