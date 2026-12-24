@@ -1,6 +1,6 @@
 # 🤖 LEGEND AI — @cslegend_ai_bot
 
-Kunlik yordamchi Telegram bot: AI suhbat, SST-101 dars jadvali, ob-havo,
+Kunlik yordamchi Telegram bot: AI suhbat, ovozli xabarlar, SST-101 dars jadvali, ob-havo,
 vazifalar, yozuvlar, eslatmalar, kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
 
 ## Pastki menyu tugmalari
@@ -28,6 +28,23 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - **🏁 Tugatilgan** vazifalar **48 soatdan so'ng avtomatik o'chiriladi** (har 20 soniyada
   tekshiriladi; qolgan vaqt ro'yxat va kartada ko'rsatiladi).
 - Eski buyruqlar ham ishlaydi: `/todo`, `/todo matn`, `/done N`, `/del N`.
+
+## 🎤 Ovozli xabarlar
+
+- Botga ovozli xabar (yoki audio fayl) yuborsangiz, u avval matnga aylantiriladi va chatda
+  «🎙 Eshitdim: ...» ko'rinishida ko'rsatiladi, so'ng oddiy matn kabi bajariladi.
+- Oddiy savol bo'lsa — AI javob beradi. Tipik buyruqlar esa to'g'ridan-to'g'ri bajariladi:
+  - «Vazifa qo'sh: ertaga doktorga borish» → vazifalar ro'yxatiga qo'shiladi;
+  - «Yozib qo'y: ...» yoki «Yozuv qo'sh: ...» → yozuvlarga saqlanadi;
+  - «Eslatib qo'y, soat 14:30 da dori ichish» → har kuni 14:30 ga eslatma qo'yiladi
+    (vaqt aytilmasa, bot soatni so'raydi).
+- Vazifa/yozuv/eslatma kiritish rejimlarida ham ovozli javob beraverasiz (masalan,
+  «➕ Vazifa qo'shish» bosilgandan keyin ovozda aytasiz). Xavfsizlik uchun parol, seyf
+  qiymati va admin paroli faqat matn ko'rinishida kiritiladi.
+- Nutqni aniqlash: `OPENAI_API_KEY` bo'lsa Whisper (`whisper-1`, o'zbek tili uchun
+  ishonchliroq), u bo'lmasa `QWEN_API_KEY` orqali Qwen ASR (`qwen3-asr-flash`) ishlatiladi.
+  Ikkala kalit ham bo'lmasa bot ovozli xabarni saqlamaydi va kalit qo'shish kerakligini aytadi.
+- Ovozli xabar hajmi 20 MB gacha (Telegram bot API chegarasi).
 
 ## 🔐 Parollar seyfi
 
@@ -129,6 +146,10 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). OpenAI kaliti bo'lmasa ishlatiladi; ikkalasi ham bo'lmasa zaxira AI xizmati |
 | `QWEN_MODEL` | Qwen modeli (standart: `qwen-plus`) |
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
+| `OPENAI_STT_MODEL` | Ovozni matnga o'girish modeli (standart: `whisper-1`) |
+| `QWEN_ASR_MODEL` | Qwen ASR modeli (standart: `qwen3-asr-flash`) |
+| `STT_PROVIDER` | `auto` (standart: avval OpenAI, keyin Qwen), `openai` yoki `qwen` |
+| `STT_LANGUAGE` | Ixtiyoriy til kodi (masalan `uz`); bo'sh bo'lsa avtomatik aniqlanadi |
 | `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
 | `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |

@@ -93,6 +93,14 @@ const QWEN_BASE_URLS = process.env.QWEN_BASE_URL
 const FALLBACK_AI_URL = 'https://text.pollinations.ai/openai';
 const FALLBACK_AI_MODEL = process.env.FALLBACK_AI_MODEL || 'openai-fast';
 
+// Ovozli xabarlarni matnga o'girish (STT).
+// OpenAI Whisper o'zbek tili uchun yaxshi ishlaydi; Qwen ASR zaxira variant.
+const OPENAI_STT_MODEL = (process.env.OPENAI_STT_MODEL || 'whisper-1').trim();
+const QWEN_ASR_MODEL = (process.env.QWEN_ASR_MODEL || 'qwen3-asr-flash').trim();
+const STT_LANGUAGE = (process.env.STT_LANGUAGE || '').trim();
+const STT_PROVIDER = (process.env.STT_PROVIDER || 'auto').trim().toLowerCase();
+const MAX_VOICE_BYTES = 20 * 1024 * 1024;
+
 const DATA_FILE = path.join(__dirname, 'bot-data.json');
 
 // ---------------------------------------------------------------------------
@@ -898,6 +906,23 @@ async function sendMessage(chatId, text, options = {}) {
   }
 }
 
+// Telegram serveridan ovozli xabar faylini yuklab oladi (token URL'ga chiqmaydi).
+async function downloadTelegramFile(fileId) {
+  if (!fileId) throw new Error("Fayl ID yo'q");
+  const link = await bot.getFileLink(fileId);
+  const res = await fetch(link, { signal: AbortSignal.timeout(60000) });
+  if (!res.ok) throw new Error(`Telegram faylini yuklab olish xatosi: HTTP ${res.status}`);
+  const declared = Number(res.headers.get('content-length') || 0);
+  if (declared > MAX_VOICE_BYTES) {
+    throw new Error('Ovozli xabar juda katta (20 MB dan oshmasligi kerak)');
+  }
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length > MAX_VOICE_BYTES) {
+    throw new Error('Ovozli xabar juda katta (20 MB dan oshmasligi kerak)');
+  }
+  return buffer;
+}
+
 function command(regex, handler) {
   bot.onText(regex, (msg, match) => {
     Promise.resolve(handler(msg, match)).catch((err) => {
@@ -1026,6 +1051,183 @@ async function callAI(messages, fallbackMessages = messages) {
   }
   // 3) Zaxira AI — shaxsiy ma'lumotlar hech qachon yuborilmaydi
   return callFallbackAI(fallbackMessages);
+}
+
+// ---------------------------------------------------------------------------
+// Ovozli xabarlar: STT (OpenAI Whisper / Qwen ASR) va matndan amal aniqlash
+// ---------------------------------------------------------------------------
+async function transcribeWithOpenAI(buffer, mime = 'audio/ogg', filename = 'voice.ogg') {
+  if (!OPENAI_API_KEY) return null;
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([buffer], { type: mime || 'audio/ogg' }), filename || 'voice.ogg');
+    form.append('model', OPENAI_STT_MODEL);
+    if (STT_LANGUAGE) form.append('language', STT_LANGUAGE);
+    const res = await fetch(`${OPENAI_BASE_URL}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${OPENAI_API_KEY}` },
+      body: form,
+      signal: AbortSignal.timeout(120000),
+    });
+    const raw = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      // matn javob
+    }
+    const text = typeof json?.text === 'string' ? json.text.trim() : '';
+    if (res.ok && text) return text;
+    console.error(`OpenAI STT xatosi: ${res.status} ${String(raw).slice(0, 200)}`);
+  } catch (err) {
+    console.error("OpenAI STT bilan bog'lanish xatosi:", err.message);
+  }
+  return null;
+}
+
+async function transcribeWithQwen(buffer, mime = 'audio/ogg') {
+  if (!QWEN_API_KEY) return null;
+  const safeMime = String(mime || 'audio/ogg').trim() || 'audio/ogg';
+  const dataUri = `data:${safeMime};base64,${buffer.toString('base64')}`;
+  for (const base of QWEN_BASE_URLS) {
+    try {
+      const body = {
+        model: QWEN_ASR_MODEL,
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'input_audio', input_audio: { data: dataUri } }],
+          },
+        ],
+        stream: false,
+        asr_options: {
+          enable_itn: false,
+          ...(STT_LANGUAGE ? { language: STT_LANGUAGE } : {}),
+        },
+      };
+      const r = await postJson(
+        `${base}/chat/completions`,
+        { Authorization: `Bearer ${QWEN_API_KEY}` },
+        body,
+        120000,
+      );
+      const content = r.json?.choices?.[0]?.message?.content;
+      let text = '';
+      if (typeof content === 'string') text = content.trim();
+      else if (Array.isArray(content)) {
+        text = content
+          .map((part) => (typeof part === 'string' ? part : part?.text || ''))
+          .join('')
+          .trim();
+      }
+      if (r.ok && text) return text;
+      console.error(`Qwen ASR xatosi (${base}): ${r.status} ${String(r.text).slice(0, 200)}`);
+    } catch (err) {
+      console.error(`Qwen ASR bilan bog'lanish xatosi (${base}): ${err.message}`);
+    }
+  }
+  return null;
+}
+
+export async function transcribeAudioBuffer(buffer, mime = 'audio/ogg', filename = 'voice.ogg') {
+  if (!buffer || !buffer.length) return null;
+  if (buffer.length > MAX_VOICE_BYTES) {
+    throw new Error('Ovozli xabar juda katta (20 MB dan oshmasligi kerak)');
+  }
+  const tryOpenAI = () => transcribeWithOpenAI(buffer, mime, filename);
+  const tryQwen = () => transcribeWithQwen(buffer, mime);
+  if (STT_PROVIDER === 'qwen') {
+    return (await tryQwen()) || (await tryOpenAI());
+  }
+  // Standart: OpenAI Whisper (o'zbek tili uchun ishonchliroq), keyin Qwen ASR.
+  return (await tryOpenAI()) || (await tryQwen());
+}
+
+export function normalizeUzbekText(value) {
+  return String(value ?? '')
+    .replace(/[\u2018\u2019\u02bb\u02bc\u0060\u00b4\u2032]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function cleanActionText(value) {
+  return String(value ?? '')
+    .replace(/^[\s,:\-\u2013\u2014]+/, '')
+    .replace(/[\s.!?\u2026]+$/, '')
+    .trim();
+}
+
+/**
+ * Eslatma matnidan vaqtni ajratib oladi. Masalan:
+ * "soat 14:30 da dori ichish" -> { time: "14:30", text: "dori ichish" }.
+ */
+export function extractReminderTime(text) {
+  const src = normalizeUzbekText(text);
+  const colonRx = /(?:soat\s*)?\b([01]?\d|2[0-3])\s*[:.]\s*([0-5]\d)\b(?:\s*(?:da|dan|ga|larda))?/i;
+  let m = colonRx.exec(src);
+  if (m) {
+    const time = `${String(Number(m[1])).padStart(2, '0')}:${m[2]}`;
+    const rest = cleanActionText(`${src.slice(0, m.index)} ${src.slice(m.index + m[0].length)}`);
+    return { time, text: rest || 'Eslatma' };
+  }
+  const hourRx = /(?:soat\s+)([01]?\d|2[0-3])\s*(?:da|dan|ga)\b/i;
+  m = hourRx.exec(src);
+  if (m) {
+    const time = `${String(Number(m[1])).padStart(2, '0')}:00`;
+    const rest = cleanActionText(`${src.slice(0, m.index)} ${src.slice(m.index + m[0].length)}`);
+    return { time, text: rest || 'Eslatma' };
+  }
+  return { time: null, text: cleanActionText(src) };
+}
+
+/**
+ * Matn yoki ovozdan olingan matndan amalni aniqlaydi:
+ *   { type: 'todo', text }
+ *   { type: 'note', text }
+ *   { type: 'reminder', text, time }
+ * Aniqlanmasa null (oddiy AI suhbati sifatida davom etadi).
+ */
+export function parseAssistantAction(text) {
+  const raw = normalizeUzbekText(text);
+  if (!raw) return null;
+
+  const todoPatterns = [
+    /^(?:yangi\s+)?vazifa\s+(?:qo'?sh(?:ing|ish)?|qo'shib\s+qo'?y(?:ing)?)(?:\s*[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
+    /^(?:yangi\s+)?vazifa\s*[:,\-\u2013\u2014]\s*(.+)$/i,
+    /^vazifam?ga\s+(.+?)\s+qo'?sh(?:ing|ish)?$/i,
+    /^(?:yangi\s+)?(?:task|todo)\s*[:,\-\u2013\u2014]\s*(.+)$/i,
+    /^add\s+(?:a\s+)?(?:task|todo)\s*[:,\-\u2013\u2014]?\s+(.+)$/i,
+  ];
+  for (const rx of todoPatterns) {
+    const m = rx.exec(raw);
+    const item = m ? cleanActionText(m[1]) : '';
+    if (item) return { type: 'todo', text: item };
+  }
+
+  const notePatterns = [
+    /^(?:yozuv|note)\s+qo'?sh(?:ing|ish)?(?:\s*[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
+    /^(?:yozuv|note)\s*[:,\-\u2013\u2014]\s*(.+)$/i,
+    /^(?:yozib\s+qo'?y(?:ing)?|yozib\s+ol(?:ing)?|yodda\s+tut(?:ing)?)(?:\s*[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
+  ];
+  for (const rx of notePatterns) {
+    const m = rx.exec(raw);
+    const item = m ? cleanActionText(m[1]) : '';
+    if (item) return { type: 'note', text: item };
+  }
+
+  const reminderPatterns = [
+    /^(?:eslatib\s+qo'?y(?:ing|ish)?|eslatma\s+(?:qo'?sh(?:ing|ish)?|qilib\s+qo'?y(?:ing)?)|eslat)\s*(?:[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
+  ];
+  for (const rx of reminderPatterns) {
+    const m = rx.exec(raw);
+    const body = m ? cleanActionText(m[1]) : '';
+    if (body) {
+      const parsed = extractReminderTime(body);
+      return { type: 'reminder', text: parsed.text, time: parsed.time };
+    }
+  }
+
+  return null;
 }
 
 export function assistantContextLines(chatId) {
@@ -2082,6 +2284,12 @@ export function buildHelpText() {
     "• <code>/reminder [matn]</code> — eslatma qo'yish · <code>/reminders</code> — ro'yxat",
     "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chib qolsa <b>60 daqiqagacha</b> kechikib bo'lsa ham yetib boradi",
     '',
+    '🎤 <b>OVOZLI XABAR</b>',
+    "• Ovozli xabar yuborsangiz, u matnga aylanadi va xuddi matndek bajariladi",
+    "• Masalan: «vazifa qo'sh: ertaga doktorga borish» · «yozib qo'y: ...»",
+    "• «eslatib qo'y, soat 14:30 da dori ichish» — vaqtini aytsangiz eslatma qo'yiladi",
+    "• Boshqa savollarni ovozda aytsangiz ham AI javob beradi",
+    '',
     '⏰ <b>AVTOMATIK XABARLAR</b>',
     `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
     `📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
@@ -2250,14 +2458,19 @@ Bu botga kirish uchun parol kerak.
   bot.on('message', async (msg) => {
     try {
       const chatId = String(msg.chat.id);
-      const text = typeof msg.text === 'string' ? msg.text.trim() : '';
-      if (!text) return;
+      let text = typeof msg.text === 'string' ? msg.text.trim() : '';
+      const voiceMedia = !text ? msg.voice || msg.audio || msg.video_note || null : null;
+      if (!text && !voiceMedia) return;
 
       const user = getUser(chatId);
       const isCommand = text.startsWith('/');
 
       // Parol kiritish rejimi
       if (user.waitingForPassword && !isCommand) {
+        if (voiceMedia) {
+          await sendMessage(chatId, "🔑 Parolni matn ko'rinishida kiriting.");
+          return;
+        }
         if (checkLoginPassword(text)) {
           user.authenticated = true;
           user.sessionStart = Date.now();
@@ -2319,8 +2532,53 @@ Qayta urinish uchun /start yuboring.
         return;
       }
 
-      // Yashirin admin sozlamalari: tizimga kirgan har qanday hisobdan ochiladi
-      if (isAdminSettingsTrigger(text)) {
+      // Ovozli xabar: avval matnga o'giramiz, keyin oddiy matn kabi qayta ishlaymiz
+      let fromVoice = false;
+      if (voiceMedia) {
+        if (
+          user.waitingForAdminPassword ||
+          user.waitingForAdminConfirm ||
+          user.waitingForVaultValue
+        ) {
+          await sendMessage(chatId, "⚠️ Bu bosqichda ma'lumotni matn ko'rinishida kiriting.");
+          return;
+        }
+        try {
+          await bot.sendChatAction(chatId, 'typing').catch(() => {});
+          const mediaBuffer = await downloadTelegramFile(voiceMedia.file_id);
+          const mime =
+            voiceMedia.mime_type ||
+            (msg.voice ? 'audio/ogg' : msg.audio ? 'audio/mpeg' : 'video/mp4');
+          const fileName =
+            voiceMedia.file_name ||
+            (msg.voice ? 'voice.ogg' : msg.audio ? 'audio.mp3' : 'video.mp4');
+          const transcript = await transcribeAudioBuffer(mediaBuffer, mime, fileName);
+          if (!transcript) {
+            const hint =
+              OPENAI_API_KEY || QWEN_API_KEY
+                ? "🎙 Ovozni matnga o'girish xizmatida xatolik yuz berdi. Iltimos, qayta urinib ko'ring yoki matn yozing."
+                : "🎙 Ovozli xabarlarni tushunish uchun Railway'da <code>OPENAI_API_KEY</code> (yoki <code>QWEN_API_KEY</code>) kaliti kerak. Hozircha xabarni matn ko'rinishida yozing.";
+            await sendMessage(chatId, hint);
+            return;
+          }
+          text = transcript;
+          fromVoice = true;
+          await sendMessage(
+            chatId,
+            `🎙 <b>Eshitdim:</b>\n<blockquote>${escapeHtml(text)}</blockquote>`,
+          );
+        } catch (err) {
+          console.error('Ovozli xabar xatosi:', err.message);
+          await sendMessage(
+            chatId,
+            `❌ Ovozli xabarni o'qib bo'lmadi: ${escapeHtml(err.message || 'xatolik')}\n\nIltimos, matn yozing yoki qayta urinib ko'ring.`,
+          );
+          return;
+        }
+      }
+
+      // Yashirin admin sozlamalari: tizimga kirgan har qanday hisobdan ochiladi (ovozdan emas)
+      if (!fromVoice && isAdminSettingsTrigger(text)) {
         resetWaitingStates(user);
         await deleteUserMessage(chatId, msg.message_id);
         const view = buildAdminSettingsView();
@@ -2619,6 +2877,51 @@ Yangi o'yin uchun /game yuboring.
           await sendMessage(chatId, `📉 Kamroq! (${attempts}-urinish)`);
         }
         return;
+      }
+
+      // Tipik o'zbekcha buyruq iboralari (matn yoki ovozdan): vazifa/yozuv/eslatma
+      const action = parseAssistantAction(text);
+      if (action) {
+        if (action.type === 'todo') {
+          const item = addTodo(chatId, action.text);
+          const view = todoAddedView(item);
+          await sendMessage(chatId, view.text, {
+            reply_markup: { inline_keyboard: view.keyboard },
+          });
+          return;
+        }
+        if (action.type === 'note') {
+          const key = dataKey(chatId);
+          if (!notes[key]) notes[key] = [];
+          notes[key].push({ text: action.text, date: formatTime(), id: Date.now() });
+          saveState();
+          await sendWithMenu(
+            chatId,
+            `✅ <b>Yozuv saqlandi!</b>\n\n📝 ${escapeHtml(action.text)}\n\nBarcha yozuvlarni ko'rish: /notes`,
+          );
+          return;
+        }
+        if (action.type === 'reminder') {
+          if (!action.time) {
+            user.pendingReminder = action.text;
+            user.waitingForReminderTime = true;
+            await sendMessage(
+              chatId,
+              `⏰ <b>Eslatma vaqti</b>\n\n📝 ${escapeHtml(action.text)}\n\nSoatni kiriting (masalan: <code>14:30</code>) yoki ovozli xabarda aytib yuboring.`,
+            );
+            return;
+          }
+          const reminder = addReminder(chatId, action.text, action.time);
+          if (!reminder) {
+            await sendMessage(chatId, '❌ Eslatma yaratilmadi. Vaqtni qayta kiriting.');
+            return;
+          }
+          const view = reminderConfirmationView(reminder);
+          await sendWithMenu(chatId, view.text, {
+            reply_markup: { inline_keyboard: view.keyboard },
+          });
+          return;
+        }
       }
 
       // Oddiy xabar — to'g'ridan-to'g'ri AI ga
