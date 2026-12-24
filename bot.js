@@ -92,13 +92,29 @@ const QWEN_BASE_URLS = process.env.QWEN_BASE_URL
 // Qwen kaliti bo'lmaganda ishlatiladigan bepul zaxira AI xizmati
 const FALLBACK_AI_URL = 'https://text.pollinations.ai/openai';
 const FALLBACK_AI_MODEL = process.env.FALLBACK_AI_MODEL || 'openai-fast';
+const IS_GROQ_API = /(^|\.)groq\.com(?:\/|$)/i.test(OPENAI_BASE_URL);
 
 // Ovozli xabarlarni matnga o'girish (STT).
-// OpenAI Whisper o'zbek tili uchun yaxshi ishlaydi; Qwen ASR zaxira variant.
-const OPENAI_STT_MODEL = (process.env.OPENAI_STT_MODEL || 'whisper-1').trim();
+// O'zbek tili uchun Whisper large-v3; Groq'da "whisper-large-v3", OpenAI'da "whisper-1".
+// STT_PROMPT nutqni tanishga kontekst beradi (buyruq so'zlari to'g'riroq yoziladi).
+const OPENAI_STT_MODEL = (
+  process.env.OPENAI_STT_MODEL || (IS_GROQ_API ? 'whisper-large-v3' : 'whisper-1')
+).trim();
 const QWEN_ASR_MODEL = (process.env.QWEN_ASR_MODEL || 'qwen3-asr-flash').trim();
 const STT_LANGUAGE = (process.env.STT_LANGUAGE || '').trim();
 const STT_PROVIDER = (process.env.STT_PROVIDER || 'auto').trim().toLowerCase();
+const DEFAULT_UZ_STT_PROMPT =
+  "O'zbek tilidagi ovozli buyruqlar: vazifa qo'sh, vazifa qo'shish, yozib qo'y, yozuv qo'sh, " +
+  "eslatib qo'y, eslatma qo'sh, soat, ertaga, bugun, dori ichish, shifokorga borish, " +
+  "uchrashuv, to'qqizda, o'nda, o'n ikkida, o'n to'rt o'ttizda.";
+const STT_PROMPT = (
+  process.env.STT_PROMPT ??
+  (STT_LANGUAGE.toLowerCase().startsWith('uz') ? DEFAULT_UZ_STT_PROMPT : '')
+).trim();
+// Ovoz transkriptidan niyatni aniqlash uchun model (Groq'da qwen tez va aniq JSON qaytaradi).
+const VOICE_INTENT_MODEL = (
+  process.env.VOICE_INTENT_MODEL || (IS_GROQ_API ? 'qwen/qwen3.8-27b' : OPENAI_MODEL)
+).trim();
 const MAX_VOICE_BYTES = 20 * 1024 * 1024;
 
 const DATA_FILE = path.join(__dirname, 'bot-data.json');
@@ -1063,6 +1079,7 @@ async function transcribeWithOpenAI(buffer, mime = 'audio/ogg', filename = 'voic
     form.append('file', new Blob([buffer], { type: mime || 'audio/ogg' }), filename || 'voice.ogg');
     form.append('model', OPENAI_STT_MODEL);
     if (STT_LANGUAGE) form.append('language', STT_LANGUAGE);
+    if (STT_PROMPT) form.append('prompt', STT_PROMPT);
     const res = await fetch(`${OPENAI_BASE_URL}/audio/transcriptions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${OPENAI_API_KEY}` },
@@ -1157,6 +1174,123 @@ function cleanActionText(value) {
     .trim();
 }
 
+const UZ_TIME_NUMBERS = {
+  nol: 0,
+  bir: 1,
+  ikki: 2,
+  uch: 3,
+  "to'rt": 4,
+  besh: 5,
+  olti: 6,
+  yetti: 7,
+  sakkiz: 8,
+  "to'qqiz": 9,
+  "o'n": 10,
+  yigirma: 20,
+  "o'ttiz": 30,
+  qirq: 40,
+  ellik: 50,
+  oltmish: 60,
+};
+
+function stripUzTimeSuffix(token) {
+  const t = String(token || '').toLowerCase();
+  for (const suffix of ['larda', 'dan', 'da', 'ga']) {
+    if (t.length > suffix.length && t.endsWith(suffix)) return t.slice(0, -suffix.length);
+  }
+  return t;
+}
+
+function uzTimeNumber(token) {
+  const base = stripUzTimeSuffix(token);
+  return Object.prototype.hasOwnProperty.call(UZ_TIME_NUMBERS, base) ? UZ_TIME_NUMBERS[base] : null;
+}
+
+/**
+ * So'z yoki raqam bilan aytilgan vaqtni HH:MM ga o'giradi:
+ *   "soat 9 da" -> "09:00", "to'qqiz o'ttizda" -> "09:30",
+ *   "o'n to'rt o'ttizda" -> "14:30", "kechki 8" -> "20:00".
+ */
+export function parseSpokenUzbekTime(input) {
+  let s = normalizeUzbekText(input).toLowerCase();
+  if (!s) return null;
+  const isMidnight = /\byarim\s+tun(?:da)?\b/.test(s);
+  s = s.replace(/[?!,;]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+  let modifier = null;
+  if (/\bkech(?:ki|qurun)?\b/.test(s)) modifier = 'pm';
+  else if (/\btushdan\s+keyin\b|\bkunduzi\b/.test(s)) modifier = 'pm';
+  else if (/\btunda\b/.test(s)) modifier = 'night';
+
+  const cleaned = s
+    .replace(/\byarim\s+tun(?:da)?\b/g, ' ')
+    .replace(/\btushdan\s+keyin\b/g, ' ')
+    .replace(/\b(?:soat|ertalabki|ertalab|tongda|kechki|kechqurun|kech|kunduzi|tunda)\b/g, ' ')
+    .replace(/\b(?:da|dan|ga|larda)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const finish = (h, m) => {
+    if (!Number.isInteger(h) || !Number.isInteger(m)) return null;
+    if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+    if (modifier === 'pm' && h >= 1 && h < 12) h += 12;
+    if ((modifier === 'night' || isMidnight) && h === 12) h = 0;
+    return `${pad2(h)}:${pad2(m)}`;
+  };
+
+  if (isMidnight && !cleaned) return '00:00';
+  if (!cleaned) return null;
+
+  // Raqamli variantlar: "9", "9:30", "9.30", "930", "1430"
+  let m = /^(\d{1,2})\s*[:.]\s*(\d{1,2})$/.exec(cleaned);
+  if (m) return finish(Number(m[1]), Number(m[2]));
+  m = /^(\d{1,2})$/.exec(cleaned);
+  if (m) return finish(Number(m[1]), 0);
+  m = /^(\d{1,2})(\d{2})$/.exec(cleaned);
+  if (m) return finish(Number(m[1]), Number(m[2]));
+
+  // So'z bilan: "to'qqiz", "to'qqiz o'ttiz", "o'n to'rt o'ttiz", "to'qqiz yarim"
+  const tokens = cleaned.split(' ').filter(Boolean);
+  if (!tokens.length) return null;
+  const nums = [];
+  let specialMin = null;
+  for (const tok of tokens) {
+    const base = stripUzTimeSuffix(tok);
+    if (base === 'yarim') {
+      specialMin = specialMin ?? 30;
+      continue;
+    }
+    if (base === 'chorak') {
+      specialMin = specialMin ?? 15;
+      continue;
+    }
+    const v = uzTimeNumber(tok);
+    if (v === null) return null;
+    nums.push(v);
+  }
+  if (!nums.length) return null;
+
+  let idx = 0;
+  const readNumber = () => {
+    if (idx >= nums.length) return null;
+    let v = nums[idx++];
+    if (
+      (v === 10 || (v >= 20 && v <= 50 && v % 10 === 0)) &&
+      idx < nums.length &&
+      nums[idx] >= 1 &&
+      nums[idx] <= 9
+    ) {
+      v += nums[idx++];
+    }
+    return v;
+  };
+  const hour = readNumber();
+  let minute = idx < nums.length ? readNumber() : null;
+  if (idx < nums.length) return null;
+  if (minute === null) minute = specialMin ?? 0;
+  return finish(hour, minute);
+}
+
 /**
  * Eslatma matnidan vaqtni ajratib oladi. Masalan:
  * "soat 14:30 da dori ichish" -> { time: "14:30", text: "dori ichish" }.
@@ -1227,6 +1361,134 @@ export function parseAssistantAction(text) {
     }
   }
 
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Ovoz transkriptini AI orqali tushunish: STT xatolarini tuzatish va niyatni aniqlash
+// ---------------------------------------------------------------------------
+const VOICE_INTERPRET_PROMPT = [
+  "Siz o'zbek tilidagi ovozli xabar transkripsiyasini tushunuvchi yordamchisiz.",
+  "Nutqni tanish (STT) xatolari tufayli so'zlar fonetik/noto'g'ri yozilgan bo'lishi mumkin " +
+    "(masalan, «vazifa qash» = «vazifa qo'sh», «islatib qai» = «eslatib qo'y», «girek» = «kerak»).",
+  "Ma'noni tiklab, foydalanuvchining niyatini aniqlang.",
+  'FAQAT bitta JSON obyekt qaytaring, boshqa matn yoki markdown yozmang:',
+  `{"type":"todo|note|reminder|chat","text":"...","time":"HH:MM yoki null","corrected":"to'g'rilangan o'zbekcha matn"}`,
+  'Qoidalar:',
+  "1. «Vazifa qo'sh...», «vazifa qo'y...» kabi buyruq bo'lsa: type=\"todo\". text ichida vazifaning " +
+    "to'liq mazmuni bo'lsin, sana/vaqt/joy kabi barcha tafsilotlarni saqlang (buyruq so'zlarisiz).",
+  "2. «Yozib qo'y...», «yozuv qo'sh...», «yodda tut...» bo'lsa: type=\"note\". text = saqlanadigan yozuv matni.",
+  "3. «Eslatib qo'y...», «eslatma qo'sh...», «eslat...» bo'lsa: type=\"reminder\". text = eslatma mazmuni " +
+    "(vaqtsiz); time = aytilgan vaqt 24 soatlik \"HH:MM\" ko'rinishida. So'z bilan aytilgan vaqtni ham " +
+    "raqamga o'giring: «to'qqizda» -> \"09:00\", «o'n to'rt o'ttizda» -> \"14:30\", " +
+    "«kechki sakkizda» -> \"20:00\". Vaqt umuman aytilmagan bo'lsa time=null. Vaqtni taxmin qilmang.",
+  "4. Boshqa savol, iltimos yoki oddiy suhbat bo'lsa: type=\"chat\". corrected = aytilgan gapning " +
+    "imlosi to'g'rilangan, tushunarli o'zbekcha matni.",
+  "5. Faqat aniq buyruq bo'lsa todo/note/reminder tanlang; shubha bo'lsa chat qilib, tushunarli " +
+    "matnni corrected ga yozing.",
+  "6. corrected — foydalanuvchi aytgan gapning to'liq to'g'rilangan matni.",
+].join('\n');
+
+export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
+  const content = String(raw ?? '').trim();
+  if (!content) return null;
+  let obj = null;
+  try {
+    obj = JSON.parse(content);
+  } catch {
+    // Matn ichidan JSON ajratib olamiz
+  }
+  if (!obj || typeof obj !== 'object') {
+    const start = content.indexOf('{');
+    const end = content.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        obj = JSON.parse(content.slice(start, end + 1));
+      } catch {
+        // JSON emas
+      }
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+
+  const type = String(obj.type || '').trim().toLowerCase();
+  if (!['todo', 'note', 'reminder', 'chat'].includes(type)) return null;
+  const corrected = normalizeUzbekText(obj.corrected || obj.text || '');
+  if (type === 'chat') {
+    const text = corrected || normalizeUzbekText(fallbackTranscript);
+    if (!text) return null;
+    return { type: 'chat', text, time: null, corrected: text };
+  }
+
+  let item = normalizeUzbekText(obj.text || '');
+  if (!item) return null;
+  let time = null;
+  if (type === 'reminder') {
+    const timeRaw = String(obj.time ?? '').trim();
+    if (timeRaw && !/^(null|none|yo'q|yoq)$/i.test(timeRaw)) {
+      time = parseReminderTime(timeRaw);
+    }
+    const extracted = extractReminderTime(item);
+    if (extracted.time) {
+      time = time || extracted.time;
+      item = extracted.text || item;
+    }
+  }
+  return {
+    type,
+    text: item.replace(/\s+/g, ' ').trim().slice(0, 500),
+    time,
+    corrected: corrected || item,
+  };
+}
+
+async function callVoiceIntentModel(url, apiKey, model, messages) {
+  const attempt = (withJsonFormat) => {
+    const body = { model, messages, temperature: 0, max_tokens: 900 };
+    if (withJsonFormat) body.response_format = { type: 'json_object' };
+    return postJson(url, { Authorization: `Bearer ${apiKey}` }, body, 45000);
+  };
+  try {
+    let r = await attempt(true);
+    if (!r.ok && (r.status === 400 || r.status === 422)) r = await attempt(false);
+    const content = r.json?.choices?.[0]?.message?.content;
+    if (r.ok && typeof content === 'string' && content.trim()) return content;
+    console.error(`Ovoz niyati AI xatosi (${model}): ${r.status} ${String(r.text).slice(0, 200)}`);
+  } catch (err) {
+    console.error(`Ovoz niyati AI bilan bog'lanish xatosi (${model}): ${err.message}`);
+  }
+  return null;
+}
+
+export async function interpretVoiceTranscript(transcript) {
+  const raw = normalizeUzbekText(transcript);
+  if (!raw) return null;
+  const messages = [
+    { role: 'system', content: VOICE_INTERPRET_PROMPT },
+    { role: 'user', content: raw },
+  ];
+  if (OPENAI_API_KEY) {
+    const content = await callVoiceIntentModel(
+      `${OPENAI_BASE_URL}/chat/completions`,
+      OPENAI_API_KEY,
+      VOICE_INTENT_MODEL,
+      messages,
+    );
+    const parsed = parseVoiceIntentResponse(content, raw);
+    if (parsed) return parsed;
+  }
+  if (QWEN_API_KEY) {
+    for (const base of QWEN_BASE_URLS) {
+      const content = await callVoiceIntentModel(
+        `${base}/chat/completions`,
+        QWEN_API_KEY,
+        QWEN_MODEL,
+        messages,
+      );
+      const parsed = parseVoiceIntentResponse(content, raw);
+      if (parsed) return parsed;
+    }
+  }
   return null;
 }
 
@@ -2534,6 +2796,7 @@ Qayta urinish uchun /start yuboring.
 
       // Ovozli xabar: avval matnga o'giramiz, keyin oddiy matn kabi qayta ishlaymiz
       let fromVoice = false;
+      let voiceIntent = null;
       if (voiceMedia) {
         if (
           user.waitingForAdminPassword ||
@@ -2563,9 +2826,21 @@ Qayta urinish uchun /start yuboring.
           }
           text = transcript;
           fromVoice = true;
+          // STT xatolarini tuzatish va foydalanuvchi niyatini aniqlash
+          try {
+            voiceIntent = await interpretVoiceTranscript(transcript);
+          } catch (err) {
+            console.error('Ovoz niyatini aniqlash xatosi:', err.message);
+          }
+          const corrected = voiceIntent?.corrected ? normalizeUzbekText(voiceIntent.corrected) : '';
+          if (corrected) text = corrected;
+          const correctedLine =
+            corrected && corrected.toLowerCase() !== normalizeUzbekText(transcript).toLowerCase()
+              ? `\n\n✅ <b>Tushundim:</b>\n<blockquote>${escapeHtml(corrected)}</blockquote>`
+              : '';
           await sendMessage(
             chatId,
-            `🎙 <b>Eshitdim:</b>\n<blockquote>${escapeHtml(text)}</blockquote>`,
+            `🎙 <b>Eshitdim:</b>\n<blockquote>${escapeHtml(transcript)}</blockquote>${correctedLine}`,
           );
         } catch (err) {
           console.error('Ovozli xabar xatosi:', err.message);
@@ -2660,7 +2935,9 @@ Qayta urinish uchun /start yuboring.
       // Yangi vazifa qo'shish rejimi (➕ Vazifa qo'shish tugmasi)
       if (user.waitingForTodo) {
         user.waitingForTodo = false;
-        const item = addTodo(chatId, text);
+        const itemText =
+          voiceIntent?.type === 'todo' && voiceIntent.text ? voiceIntent.text : text;
+        const item = addTodo(chatId, itemText);
         const view = todoAddedView(item);
         await sendMessage(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
         return;
@@ -2722,9 +2999,10 @@ Qayta urinish uchun /start yuboring.
       // Eslatma matni kiritish rejimi
       if (user.waitingForNote) {
         user.waitingForNote = false;
+        const noteText = voiceIntent?.type === 'note' && voiceIntent.text ? voiceIntent.text : text;
         const key = dataKey(chatId);
         if (!notes[key]) notes[key] = [];
-        notes[key].push({ text, date: formatTime(), id: Date.now() });
+        notes[key].push({ text: noteText, date: formatTime(), id: Date.now() });
         saveState();
 
         await sendWithMenu(
@@ -2732,7 +3010,7 @@ Qayta urinish uchun /start yuboring.
           `
 ✅ <b>Eslatma saqlandi!</b>
 
-📝 ${escapeHtml(text)}
+📝 ${escapeHtml(noteText)}
 
 Barcha eslatmalarni ko'rish uchun /notes yuboring.
           `.trim(),
@@ -2742,7 +3020,11 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
 
       // Eslatma vaqti kiritish rejimi
       if (user.waitingForReminderTime) {
-        const time = parseReminderTime(text);
+        const time =
+          parseReminderTime(text) ||
+          voiceIntent?.time ||
+          extractReminderTime(text).time ||
+          null;
         if (time) {
           const reminderText = (user.pendingReminder || 'Eslatma').trim().slice(0, 500) || 'Eslatma';
           const reminder = addReminder(chatId, reminderText, time);
@@ -2761,8 +3043,20 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
 
       // Eslatma matni kiritish rejimi (/reminder dan keyin)
       if (user.waitingForReminder) {
-        user.pendingReminder = text;
+        const voiceReminder = voiceIntent?.type === 'reminder' ? voiceIntent : null;
         user.waitingForReminder = false;
+        if (voiceReminder?.time) {
+          const reminder = addReminder(chatId, voiceReminder.text, voiceReminder.time);
+          if (reminder) {
+            user.pendingReminder = null;
+            const view = reminderConfirmationView(reminder);
+            await sendWithMenu(chatId, view.text, {
+              reply_markup: { inline_keyboard: view.keyboard },
+            });
+            return;
+          }
+        }
+        user.pendingReminder = voiceReminder?.text || text;
         user.waitingForReminderTime = true;
         await sendMessage(
           chatId,
@@ -2880,7 +3174,10 @@ Yangi o'yin uchun /game yuboring.
       }
 
       // Tipik o'zbekcha buyruq iboralari (matn yoki ovozdan): vazifa/yozuv/eslatma
-      const action = parseAssistantAction(text);
+      const action =
+        fromVoice && voiceIntent && ['todo', 'note', 'reminder'].includes(voiceIntent.type)
+          ? { type: voiceIntent.type, text: voiceIntent.text, time: voiceIntent.time }
+          : parseAssistantAction(text);
       if (action) {
         if (action.type === 'todo') {
           const item = addTodo(chatId, action.text);
@@ -3716,16 +4013,19 @@ async function processScheduledMessages(now) {
 // Eslatmalar: vaqtni tahlil qilish, kechikish oynasi va yuborish
 // ---------------------------------------------------------------------------
 export function parseReminderTime(input) {
-  const s = String(input ?? '').trim();
+  const s = normalizeUzbekText(input);
   let m = /^(\d{1,2})[:.](\d{2})$/.exec(s);
   if (!m) m = /^(\d{2})(\d{2})$/.exec(s);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
-    return null;
+  if (m) {
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+      return null;
+    }
+    return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
   }
-  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  // "soat 9 da", "to'qqiz o'ttizda", "kechki 8" kabi so'z bilan aytilgan vaqtlar
+  return parseSpokenUzbekTime(s);
 }
 
 function hmStringToMinutes(value) {

@@ -32,18 +32,25 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 ## 🎤 Ovozli xabarlar
 
 - Botga ovozli xabar (yoki audio fayl) yuborsangiz, u avval matnga aylantiriladi va chatda
-  «🎙 Eshitdim: ...» ko'rinishida ko'rsatiladi, so'ng oddiy matn kabi bajariladi.
-- Oddiy savol bo'lsa — AI javob beradi. Tipik buyruqlar esa to'g'ridan-to'g'ri bajariladi:
+  «🎙 Eshitdim: ...» ko'rinishida ko'rsatiladi. Nutqni tanish xatolari bo'lsa, AI matnni
+  tuzatib «✅ Tushundim: ...» deb ko'rsatadi va niyatni aniqlaydi.
+- Oddiy savol bo'lsa — tuzatilgan matn asosida AI javob beradi. Tipik buyruqlar esa
+  to'g'ridan-to'g'ri bajariladi:
   - «Vazifa qo'sh: ertaga doktorga borish» → vazifalar ro'yxatiga qo'shiladi;
   - «Yozib qo'y: ...» yoki «Yozuv qo'sh: ...» → yozuvlarga saqlanadi;
   - «Eslatib qo'y, soat 14:30 da dori ichish» → har kuni 14:30 ga eslatma qo'yiladi
-    (vaqt aytilmasa, bot soatni so'raydi).
+    (vaqt aytilmasa, bot soatni so'raydi). Vaqtni so'z bilan ham aytish mumkin:
+    «to'qqizda» → 09:00, «o'n to'rt o'ttizda» → 14:30, «kechki sakkizda» → 20:00.
 - Vazifa/yozuv/eslatma kiritish rejimlarida ham ovozli javob beraverasiz (masalan,
   «➕ Vazifa qo'shish» bosilgandan keyin ovozda aytasiz). Xavfsizlik uchun parol, seyf
   qiymati va admin paroli faqat matn ko'rinishida kiritiladi.
-- Nutqni aniqlash: `OPENAI_API_KEY` bo'lsa Whisper (`whisper-1`, o'zbek tili uchun
-  ishonchliroq), u bo'lmasa `QWEN_API_KEY` orqali Qwen ASR (`qwen3-asr-flash`) ishlatiladi.
-  Ikkala kalit ham bo'lmasa bot ovozli xabarni saqlamaydi va kalit qo'shish kerakligini aytadi.
+- Nutqni aniqlash: `OPENAI_API_KEY` bo'lsa Whisper ishlatiladi (Groq'da standart
+  `whisper-large-v3`, OpenAI'da `whisper-1`), `STT_LANGUAGE=uz` va `STT_PROMPT` bilan
+  o'zbekcha buyruqlar ancha yaxshi taniladi; u bo'lmasa `QWEN_API_KEY` orqali Qwen ASR
+  (`qwen3-asr-flash`) ishlatiladi. Ikkala kalit ham bo'lmasa bot ovozli xabarni saqlamaydi
+  va kalit qo'shish kerakligini aytadi.
+- STT xatolarini tuzatish va niyatni aniqlash uchun chat AI modeli ishlatiladi
+  (`VOICE_INTENT_MODEL`, Groq'da standart `qwen/qwen3.8-27b`).
 - Ovozli xabar hajmi 20 MB gacha (Telegram bot API chegarasi).
 
 ## 🔐 Parollar seyfi
@@ -146,10 +153,12 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `QWEN_API_KEY` | Alibaba DashScope (Qwen) API kaliti (`sk-...`). OpenAI kaliti bo'lmasa ishlatiladi; ikkalasi ham bo'lmasa zaxira AI xizmati |
 | `QWEN_MODEL` | Qwen modeli (standart: `qwen-plus`) |
 | `QWEN_BASE_URL` | Ixtiyoriy, OpenAI-mos endpoint |
-| `OPENAI_STT_MODEL` | Ovozni matnga o'girish modeli (standart: `whisper-1`) |
+| `OPENAI_STT_MODEL` | Ovozni matnga o'girish modeli (standart: Groq'da `whisper-large-v3`, OpenAI'da `whisper-1`) |
 | `QWEN_ASR_MODEL` | Qwen ASR modeli (standart: `qwen3-asr-flash`) |
 | `STT_PROVIDER` | `auto` (standart: avval OpenAI, keyin Qwen), `openai` yoki `qwen` |
-| `STT_LANGUAGE` | Ixtiyoriy til kodi (masalan `uz`); bo'sh bo'lsa avtomatik aniqlanadi |
+| `STT_LANGUAGE` | Ixtiyoriy til kodi (o'zbekcha uchun `uz`); bo'sh bo'lsa avtomatik aniqlanadi |
+| `STT_PROMPT` | Ovozni tanishga kontekst beruvchi so'zlar (bo'sh qoldirilsa `STT_LANGUAGE=uz` uchun standart o'zbekcha buyruq ro'yxati ishlatiladi; `STT_PROMPT=` bilan o'chirish mumkin) |
+| `VOICE_INTENT_MODEL` | Ovoz transkriptidan niyatni aniqlash modeli (standart: Groq'da `qwen/qwen3.8-27b`, aks holda `OPENAI_MODEL`) |
 | `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
 | `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
