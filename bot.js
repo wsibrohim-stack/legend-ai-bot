@@ -24,6 +24,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { recognizeBytes } from 'shazamio-core';
+import { OggOpusDecoder } from 'ogg-opus-decoder';
 import * as weather from './weather.js';
 import * as sst from './sst-schedule.js';
 
@@ -328,6 +330,10 @@ const secEvents = {};
 const tgAutoRules = {};
 // Telegram kuzatuv qoidalari: { [chatId]: [rule] }
 const tgWatchRules = {};
+// 🎂 Tug'ilgan kunlar: { [dataKey]: [{ id, name, date: 'MM-DD', year, last3, lastDay }] }
+const birthdays = {};
+// 🧾 Muddat kuzatuvi: { [dataKey]: [{ id, title, date: 'YYYY-MM-DD', remindDays, notified, created_at }] }
+const expiries = {};
 
 // Avtomatik sinxronlash uchun muhit o'zgaruvchilari:
 //   RENDER_API_KEY + RENDER_SERVICE_ID -> obunachilarni Render env'iga yozadi
@@ -416,6 +422,8 @@ function collectState() {
     secEvents,
     tgAutoRules,
     tgWatchRules,
+    birthdays,
+    expiries,
   };
   if (authSettings.passwordHash) state.authSettings = { ...authSettings };
   return state;
@@ -436,6 +444,8 @@ function applyState(raw) {
     ['secEvents', secEvents],
     ['tgAutoRules', tgAutoRules],
     ['tgWatchRules', tgWatchRules],
+    ['birthdays', birthdays],
+    ['expiries', expiries],
   ]) {
     const saved = raw && raw[name];
     if (saved && typeof saved === 'object') {
@@ -728,6 +738,8 @@ export const store = {
   secEvents,
   tgAutoRules,
   tgWatchRules,
+  birthdays,
+  expiries,
 };
 
 // Obunachilar ro'yxatini Render env'iga avtomatik yozish (qayta ishga tushganda yo'qolmasligi uchun)
@@ -1222,7 +1234,8 @@ function mainKeyboard() {
         [{ text: '🌤 Ob-havo' }, { text: '📋 Vazifalar' }],
         [{ text: '📝 Yozuvlar' }, { text: '📊 Hisobot' }],
         [{ text: "🔑 Parol qo'shish" }, { text: "🗂 Ma'lumotlarim" }],
-        [{ text: '❓ Yordam' }],
+        [{ text: "🎂 Tug'ilgan kunlar" }, { text: '🧾 Muddatlar' }],
+        [{ text: '💱 Valyuta kursi' }, { text: '❓ Yordam' }],
       ],
       resize_keyboard: true,
       is_persistent: true,
@@ -1266,6 +1279,20 @@ const TEXT_ROUTES = {
   'ma lumotlarim': 'personal',
   'parol qo shish': 'vault',
   vault: 'vault',
+  'valyuta kursi': 'currency',
+  valyuta: 'currency',
+  kurs: 'currency',
+  'usd kursi': 'currency',
+  'dollar kursi': 'currency',
+  currency: 'currency',
+  'tugilgan kunlar': 'birthdays',
+  'tugilgan kun': 'birthdays',
+  tugilganlar: 'birthdays',
+  birthdays: 'birthdays',
+  muddatlar: 'expiries',
+  muddat: 'expiries',
+  'muddat kuzatuvi': 'expiries',
+  expiries: 'expiries',
 };
 
 const WEATHER_TEXT_RE =
@@ -4877,6 +4904,7 @@ export function formatDigest({
   weatherEnabled = true,
   chatSummary = '',
   personalSummary = '',
+  currency = null,
 }) {
   const lines = [];
   lines.push(`🌅 <b>Xayrli tong, ${escapeHtml(name || 'Foydalanuvchi')}!</b>`);
@@ -4887,6 +4915,8 @@ export function formatDigest({
   } else {
     lines.push("🌤 Ob-havo bo'limi o'chirilgan.");
   }
+  const currencyLine = currency ? formatCurrencyLine(currency) : '';
+  if (currencyLine) lines.push(currencyLine);
 
   if (lessons !== null) {
     lines.push('');
@@ -4956,7 +4986,13 @@ export async function preparePersonalSummary(dateIso, nowInfo = null, opts = {})
   return buildPersonalTelegramSummary(dateIso);
 }
 
-export async function buildMorningDigest(chatId, nowInfo = null, weatherData = undefined, sched = undefined) {
+export async function buildMorningDigest(
+  chatId,
+  nowInfo = null,
+  weatherData = undefined,
+  sched = undefined,
+  currencyData = undefined,
+) {
   const now = nowInfo || sst.tashkentNow();
   const w =
     weatherData === undefined
@@ -4965,6 +5001,13 @@ export async function buildMorningDigest(chatId, nowInfo = null, weatherData = u
         : null
       : weatherData;
   const schedule = sched === undefined ? await sst.fetchSchedule() : sched;
+  const currency =
+    currencyData === undefined
+      ? await fetchUsdUzsRate().catch((err) => {
+          console.error('Valyuta kursi xatosi:', err.message);
+          return null;
+        })
+      : currencyData;
   const key = dataKey(chatId);
   const lessons = sst.lessonsFor(schedule, now);
   const remindersList = (reminders[key] || [])
@@ -4985,6 +5028,7 @@ export async function buildMorningDigest(chatId, nowInfo = null, weatherData = u
     scheduleAvailable: Boolean(schedule),
     weekday: now.weekday,
     weatherEnabled: WEATHER_ENABLED,
+    currency,
   });
 }
 
@@ -5039,6 +5083,7 @@ export function buildDailyReport(
   sched = undefined,
   chatSummary = '',
   personalSummary = '',
+  currencyData = null,
 ) {
   const now = nowInfo || sst.tashkentNow();
   const tomorrow = sst.addDays(now, 1);
@@ -5065,6 +5110,8 @@ export function buildDailyReport(
     if (w.tomorrow) text += `\nErtaga: ${w.tomorrow.min ?? '—'}…${w.tomorrow.max ?? '—'}°C, yog'in ${w.tomorrow.rain ?? 0}%`;
     blocks.push(text);
   }
+  const currencyLine = currencyData ? formatCurrencyLine(currencyData) : '';
+  if (currencyLine) blocks.push(currencyLine);
 
   if (allTodos.length) {
     let text = `✅ <b>Vazifalar: ${done}/${allTodos.length}</b>\n${progressBar(done, allTodos.length, 8)}`;
@@ -5124,7 +5171,8 @@ Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-h
 
 🧰 <b>Pastdagi tugmalar:</b>
 • 🌤 Ob-havo · 📋 Vazifalar · 📝 Yozuvlar
-• 📊 Hisobot · 🔑 Parol qo'shish · 🗂 Ma'lumotlarim · ❓ Yordam
+• 📊 Hisobot · 🔑 Parol qo'shish · 🗂 Ma'lumotlarim
+• 🎂 Tug'ilgan kunlar · 🧾 Muddatlar · 💱 Valyuta kursi · ❓ Yordam
 
 📅 <b>Dars jadvali (SST-101):</b> /bugun · /ertaga
 «Ertaga qaysi darslarim bor?» deb yozsangiz, AI jadvalni SST jadvalidan olib javob beradi.
@@ -5533,8 +5581,9 @@ export function vaultMenuView(chatId) {
     'Kerakli amalni tanlang:',
   ].join('\n');
   const keyboard = [
-    [{ text: "➕ Parol qo'shish", callback_data: 'vault:add' }],
+    [{ text: '➕ Parol qo\'shish', callback_data: 'vault:add' }],
     [{ text: `📋 Parollar ro'yxati (${list.length} ta)`, callback_data: 'vault:list' }],
+    [{ text: '💪 Parollar kuchi', callback_data: 'vault:strength' }],
   ];
   return { text, keyboard };
 }
@@ -5605,6 +5654,1181 @@ async function sendVaultMenu(chatId) {
   await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
 }
 
+// ---------------------------------------------------------------------------
+// 🎂 Tug'ilgan kunlar
+// ---------------------------------------------------------------------------
+const UZ_MONTH_NAMES = {
+  yanvar: 1, yanv: 1, fevral: 2, fev: 2, mart: 3, aprel: 4, may: 5,
+  iyun: 6, iyul: 7, avgust: 8, avg: 8, sentyabr: 9, sent: 9,
+  oktyabr: 10, okt: 10, noyabr: 11, noy: 11, dekabr: 12, dek: 12,
+};
+const BIRTHDAY_REMIND_DAYS = 3;
+
+function validYmd(year, month, day) {
+  return (
+    Number.isInteger(year) &&
+    Number.isInteger(month) &&
+    Number.isInteger(day) &&
+    year >= 1 &&
+    month >= 1 &&
+    month <= 12 &&
+    day >= 1 &&
+    day <= daysInMonthUtc(year, month)
+  );
+}
+
+function formatFullUzDate(iso) {
+  const [y, m, d] = String(iso || '').split('-').map(Number);
+  if (!validYmd(y, m, d)) return String(iso || '—');
+  return `${pad2(d)}.${pad2(m)}.${y}`;
+}
+
+/** «25.12», «25.12.1995», «1995-12-25», «25 dekabr 1995» kabi sanani o'qiydi. */
+export function parseBirthdayDate(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  const patterns = [
+    {
+      re: /\b(\d{4})[-./](\d{1,2})[-./](\d{1,2})\b/,
+      map: (m) => ({ year: Number(m[1]), month: Number(m[2]), day: Number(m[3]), raw: m[0] }),
+    },
+    {
+      re: /\b(\d{1,2})[-./](\d{1,2})[-./](\d{2,4})\b/,
+      map: (m) => {
+        let year = Number(m[3]);
+        if (year < 100) year += year > 30 ? 1900 : 2000;
+        return { year, month: Number(m[2]), day: Number(m[1]), raw: m[0] };
+      },
+    },
+    {
+      re: /\b(\d{1,2})[-./](\d{1,2})\b/,
+      map: (m) => ({ year: null, month: Number(m[2]), day: Number(m[1]), raw: m[0] }),
+    },
+    {
+      re: /\b(\d{1,2})[\s.-]+([a-z]+)\.?(?:\s+(\d{4}))?\b/i,
+      map: (m) => ({
+        year: m[3] ? Number(m[3]) : null,
+        month: UZ_MONTH_NAMES[String(m[2] || '').toLowerCase()] || 0,
+        day: Number(m[1]),
+        raw: m[0],
+      }),
+    },
+  ];
+  for (const p of patterns) {
+    const m = p.re.exec(raw);
+    if (!m) continue;
+    const parsed = p.map(m);
+    const checkYear = parsed.year ?? 2000;
+    if (!validYmd(checkYear, parsed.month, parsed.day)) return { invalid: true, matched: parsed.raw };
+    if (parsed.year !== null && (parsed.year < 1900 || parsed.year > 2100)) {
+      return { invalid: true, matched: parsed.raw };
+    }
+    return {
+      day: parsed.day,
+      month: parsed.month,
+      year: parsed.year,
+      matched: parsed.raw,
+    };
+  }
+  return null;
+}
+
+export function parseBirthdayInput(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return { error: "Format: <code>/tugilgan Ali 25.12</code>" };
+  const d = parseBirthdayDate(raw);
+  if (!d) return { error: "Sana topilmadi. Masalan: <code>/tugilgan Ali 25.12</code>" };
+  if (d.invalid) {
+    return { error: "Sana noto'g'ri. Masalan: <code>25.12</code> yoki <code>25.12.1995</code>." };
+  }
+  let rest = raw.replace(d.matched, ' ').replace(/\s+/g, ' ').trim();
+  rest = rest.replace(/^[-–—,;:]+|[-–—,;:]+$/g, '').trim();
+  const name = (rest || "Do'stim").slice(0, 60);
+  return {
+    name,
+    day: d.day,
+    month: d.month,
+    year: d.year ?? null,
+    date: `${pad2(d.month)}-${pad2(d.day)}`,
+  };
+}
+
+function birthdayOccurrence(birthday, year) {
+  const month = Number(birthday?.month) || Number(String(birthday?.date || '').slice(0, 2));
+  let day = Number(birthday?.day) || Number(String(birthday?.date || '').slice(3, 5));
+  if (!validYmd(year, month, day)) {
+    // 29-fevral kabi sanalar kabisa bo'lmagan yilda oxirgi kunga suriladi
+    if (month >= 1 && month <= 12 && day >= 1) day = Math.min(day, daysInMonthUtc(year, month));
+    else return null;
+  }
+  return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
+/** Tug'ilgan kungacha necha kun qolgani (bugun = 0). */
+export function daysUntilBirthday(birthday, now = tashkentParts()) {
+  if (!birthday || !/^\d{2}-\d{2}$/.test(String(birthday.date || ''))) return null;
+  const today = String(now?.date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(today)) return null;
+  const year = Number(today.slice(0, 4));
+  let occurrence = birthdayOccurrence(birthday, year);
+  if (!occurrence) return null;
+  let days = Math.round((isoDateToUtcMs(occurrence) - isoDateToUtcMs(today)) / 86400000);
+  if (days < 0) {
+    occurrence = birthdayOccurrence(birthday, year + 1);
+    if (!occurrence) return null;
+    days = Math.round((isoDateToUtcMs(occurrence) - isoDateToUtcMs(today)) / 86400000);
+  }
+  return { days, occurrence, year: occurrence.slice(0, 4) };
+}
+
+function birthdayAge(birthday, occurrenceYear) {
+  const y = Number(birthday?.year);
+  const year = Number(occurrenceYear);
+  if (!Number.isInteger(y) || y < 1900 || y > year) return null;
+  const age = year - y;
+  return age >= 1 && age <= 130 ? age : null;
+}
+
+const BIRTHDAY_GREETINGS = [
+  (name) =>
+    `Hurmatli ${name}, sizni tug'ilgan kuningiz bilan chin dildan tabriklayman! Sizga mustahkam sog'liq, oilaviy baxt va muvaffaqiyat tilayman.`,
+  (name) =>
+    `${name}, tug'ilgan kuningiz muborak bo'lsin! Har bir kuningiz quvonchga to'lib, barcha orzularingiz ushalishini tilayman.`,
+  (name) =>
+    `Aziz ${name}, tug'ilgan kuningiz bilan! Sizga uzoq umr, baxt va yangi yutuqlar tilayman.`,
+];
+
+/** Bayram egasiga yuborish uchun tayyor tabrik matni (oddiy matn). */
+export function buildBirthdayGreeting(birthday, occurrenceYear = null) {
+  const name = String(birthday?.name || "Do'stim").trim() || "Do'stim";
+  const idx = Math.abs(Number(birthday?.id) || 0) % BIRTHDAY_GREETINGS.length;
+  return BIRTHDAY_GREETINGS[idx](name, occurrenceYear);
+}
+
+function sortedBirthdayList(chatId) {
+  const list = (birthdays[dataKey(chatId)] || []).filter((b) => b && /^\d{2}-\d{2}$/.test(String(b.date || '')));
+  ensureBirthdayIds(list);
+  return list.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || Number(a.id) - Number(b.id));
+}
+
+function ensureBirthdayIds(list) {
+  for (const b of list) if (b && !b.id) b.id = nextNumericId(list);
+}
+
+function birthdayDateLabel(b) {
+  const [mm, dd] = String(b?.date || '').split('-');
+  return `${dd || '??'}.${mm || '??'}${b?.year ? `.${b.year}` : ''}`;
+}
+
+export function addBirthday(chatId, input) {
+  const parsed = parseBirthdayInput(input);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  const key = dataKey(chatId);
+  if (!birthdays[key]) birthdays[key] = [];
+  const list = birthdays[key];
+  if (list.length >= 100) return { ok: false, error: "Ro'yxat to'lgan (100 ta chegara)." };
+  const duplicate = list.find(
+    (b) => b && b.date === parsed.date && String(b.name).toLowerCase() === parsed.name.toLowerCase(),
+  );
+  if (duplicate) return { ok: false, error: "Bu tug'ilgan kun allaqachon ro'yxatda bor." };
+  const entry = {
+    id: nextNumericId(list),
+    chatId: String(chatId),
+    name: parsed.name,
+    date: parsed.date,
+    day: parsed.day,
+    month: parsed.month,
+    year: parsed.year,
+    last3: null,
+    lastDay: null,
+    created_at: new Date().toISOString(),
+  };
+  list.push(entry);
+  saveState();
+  return { ok: true, entry };
+}
+
+export function deleteBirthday(chatId, id) {
+  const list = birthdays[dataKey(chatId)] || [];
+  const idx = list.findIndex((b) => b && String(b.id) === String(id));
+  if (idx < 0) return null;
+  const [removed] = list.splice(idx, 1);
+  saveState();
+  return removed;
+}
+
+export function deleteBirthdayByNumber(chatId, number) {
+  const list = sortedBirthdayList(chatId);
+  const idx = Number(number) - 1;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return null;
+  return deleteBirthday(chatId, list[idx].id);
+}
+
+function birthdayWhenText(days) {
+  if (days === 0) return 'bugun 🎉';
+  if (days === 1) return 'ertaga';
+  return `${days} kundan keyin`;
+}
+
+export function birthdayAddedText(entry, nowInfo = null) {
+  const info = daysUntilBirthday(entry, nowInfo || tashkentParts());
+  return [
+    "🎂 <b>Tug'ilgan kun qo'shildi!</b>",
+    '',
+    `👤 <b>${escapeHtml(entry.name)}</b>`,
+    `📅 Sana: <b>${escapeHtml(birthdayDateLabel(entry))}</b>`,
+    info ? `⏳ Keyingi tug'ilgan kuni: <b>${birthdayWhenText(info.days)}</b>` : '',
+    '',
+    `🔔 ${BIRTHDAY_REMIND_DAYS} kun oldin va o'sha kuni eslatib, tayyor tabrik matnini yuboraman.`,
+    '📋 Ro‘yxat: <code>/tugilganlar</code>',
+  ]
+    .filter((line, i, arr) => line !== '' || (i > 0 && arr[i - 1] !== ''))
+    .join('\n');
+}
+
+export function birthdaysListView(chatId, nowInfo = null) {
+  const list = sortedBirthdayList(chatId);
+  if (!list.length) {
+    return {
+      text:
+        "🎂 <b>TUG'ILGAN KUNLAR</b>\n\n" +
+        "<blockquote>Hozircha tug'ilgan kunlar yo'q.\n➕ Qo'shish: <code>/tugilgan Ali 25.12</code></blockquote>",
+      keyboard: [],
+    };
+  }
+  const now = nowInfo || tashkentParts();
+  const maxShown = 30;
+  const shown = list.slice(0, maxShown);
+  const lines = [`🎂 <b>TUG'ILGAN KUNLAR</b> · <i>${list.length} ta</i>`, ''];
+  const rows = [];
+  shown.forEach((b, i) => {
+    const info = daysUntilBirthday(b, now);
+    const when = info ? ` · <i>${birthdayWhenText(info.days)}</i>` : '';
+    lines.push(`<b>${i + 1}.</b> <b>${escapeHtml(b.name)}</b> — 📅 ${escapeHtml(birthdayDateLabel(b))}${when}`);
+    rows.push([{ text: `🗑 ${shortText(b.name, 22)}`, callback_data: `bday:del:${b.id}` }]);
+  });
+  if (list.length > maxShown) lines.push(`<i>… yana ${list.length - maxShown} ta</i>`);
+  lines.push('', '🗑 O‘chirish: tugma yoki <code>/tugilgan_ochir N</code>');
+  return { text: lines.join('\n'), keyboard: rows };
+}
+
+export function birthdaysDue(now = tashkentParts(), source = birthdays) {
+  const out = [];
+  for (const [key, list] of Object.entries(source || {})) {
+    for (const b of Array.isArray(list) ? list : []) {
+      if (!b || !/^\d{2}-\d{2}$/.test(String(b.date || ''))) continue;
+      const info = daysUntilBirthday(b, now);
+      if (!info) continue;
+      const targetChatId = String(b.chatId || key);
+      if (info.days === 0 && String(b.lastDay || '') !== info.year) {
+        out.push({
+          chatId: targetChatId,
+          birthday: b,
+          kind: 'today',
+          days: 0,
+          occurrence: info.occurrence,
+          occurrenceYear: info.year,
+        });
+      } else if (info.days === BIRTHDAY_REMIND_DAYS && String(b.last3 || '') !== info.year) {
+        out.push({
+          chatId: targetChatId,
+          birthday: b,
+          kind: 'soon',
+          days: BIRTHDAY_REMIND_DAYS,
+          occurrence: info.occurrence,
+          occurrenceYear: info.year,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+export function buildBirthdayReminderText(item) {
+  const b = item?.birthday || {};
+  const year = Number(item?.occurrenceYear);
+  const age = birthdayAge(b, year);
+  const greeting = buildBirthdayGreeting(b, year);
+  if (item?.kind === 'today') {
+    return [
+      "🎉 <b>BUGUN TUG'ILGAN KUN!</b>",
+      '',
+      `🎂 <b>${escapeHtml(b.name || "Do'stim")}</b>${age ? ` — bugun <b>${age} yosh</b>ga to'ldi` : " — bugun tug'ilgan kuni"}!`,
+      '',
+      '💬 <b>Tayyor tabrik matni:</b>',
+      `<blockquote>${escapeHtml(greeting)}</blockquote>`,
+    ].join('\n');
+  }
+  return [
+    "🎂 <b>TUG'ILGAN KUN YAQINLASHDI</b>",
+    '',
+    `<b>${escapeHtml(b.name || "Do'stim")}</b>${age ? ` (${age} yoshga to'ladi)` : ''} — tug'ilgan kuniga <b>${BIRTHDAY_REMIND_DAYS} kun</b> qoldi.`,
+    `📅 Sana: <b>${escapeHtml(formatFullUzDate(item?.occurrence))}</b>`,
+    '',
+    '💬 <b>Tayyor tabrik matni:</b>',
+    `<blockquote>${escapeHtml(greeting)}</blockquote>`,
+  ].join('\n');
+}
+
+/** 3 kun oldin va o'sha kuni eslatma yuboradi (tunda emas; har yili bir marta). */
+export async function processBirthdayReminders(now = tashkentParts(), deps = {}) {
+  const {
+    source = birthdays,
+    send = (chatId, text) => sendMessage(chatId, text, mainKeyboard()),
+    save = saveState,
+    isSleep = isSleepTime,
+  } = deps;
+  if (isSleep(now)) return { sent: 0, skipped: true };
+  const due = birthdaysDue(now, source);
+  let sent = 0;
+  for (const item of due) {
+    const ok = await send(item.chatId, buildBirthdayReminderText(item));
+    if (!ok) {
+      console.error(`🎂 Tug'ilgan kun eslatmasi yuborilmadi: chat=${item.chatId}`);
+      continue;
+    }
+    if (item.kind === 'today') item.birthday.lastDay = item.occurrenceYear;
+    else item.birthday.last3 = item.occurrenceYear;
+    sent += 1;
+  }
+  if (sent > 0) save();
+  return { sent };
+}
+
+// ---------------------------------------------------------------------------
+// 🧾 Muddat kuzatuvi (pasport, ID, internet, oylik to'lovlar...)
+// ---------------------------------------------------------------------------
+const EXPIRY_DEFAULT_REMIND_DAYS = [30, 7, 3, 1, 0];
+
+/** To'liq sanani (yil bilan) o'qiydi: 2027-05-01, 01.05.2027, 1 may 2027. */
+export function parseFullDate(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  const patterns = [
+    {
+      re: /\b(\d{4})[-./](\d{1,2})[-./](\d{1,2})\b/,
+      map: (m) => ({ year: Number(m[1]), month: Number(m[2]), day: Number(m[3]), raw: m[0] }),
+    },
+    {
+      re: /\b(\d{1,2})[-./](\d{1,2})[-./](\d{4})\b/,
+      map: (m) => ({ year: Number(m[3]), month: Number(m[2]), day: Number(m[1]), raw: m[0] }),
+    },
+    {
+      re: /\b(\d{1,2})[\s.-]+([a-z]+)\.?[\s.-]+(\d{4})\b/i,
+      map: (m) => ({
+        year: Number(m[3]),
+        month: UZ_MONTH_NAMES[String(m[2] || '').toLowerCase()] || 0,
+        day: Number(m[1]),
+        raw: m[0],
+      }),
+    },
+  ];
+  for (const p of patterns) {
+    const m = p.re.exec(raw);
+    if (!m) continue;
+    const d = p.map(m);
+    if (!validYmd(d.year, d.month, d.day) || d.year < 2000 || d.year > 2200) {
+      return { invalid: true, matched: d.raw };
+    }
+    return {
+      day: d.day,
+      month: d.month,
+      year: d.year,
+      iso: `${d.year}-${pad2(d.month)}-${pad2(d.day)}`,
+      matched: d.raw,
+    };
+  }
+  return null;
+}
+
+export function normalizeExpiryRemindDays(value) {
+  const source = Array.isArray(value) ? value : EXPIRY_DEFAULT_REMIND_DAYS;
+  const days = [...new Set(source.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 365))];
+  if (!days.includes(0)) days.push(0);
+  return days.sort((a, b) => b - a);
+}
+
+export function parseExpiryInput(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) {
+    return {
+      error: "Format: <code>/muddat Pasport 2027-05-01</code> (ixtiyoriy: <code>... 5 kun oldin</code>)",
+    };
+  }
+  const d = parseFullDate(raw);
+  if (!d) return { error: "Sana topilmadi. Masalan: <code>/muddat Pasport 2027-05-01</code>" };
+  if (d.invalid) {
+    return { error: "Sana noto'g'ri. Masalan: <code>2027-05-01</code> yoki <code>01.05.2027</code>." };
+  }
+  let rest = raw.replace(d.matched, ' ').replace(/\s+/g, ' ').trim();
+  let remindDays = [...EXPIRY_DEFAULT_REMIND_DAYS];
+  const rem = /(?:^|\s)(\d{1,3})\s*kun(?:\s+oldin)?\s*$/i.exec(rest);
+  if (rem) {
+    const n = Number(rem[1]);
+    if (Number.isInteger(n) && n >= 0 && n <= 365) {
+      remindDays = normalizeExpiryRemindDays([n, 0]);
+      rest = rest.slice(0, rem.index).trim();
+    }
+  }
+  rest = rest.replace(/^[-–—,;:]+|[-–—,;:]+$/g, '').trim();
+  if (!rest) return { error: "Nomi kerak. Masalan: <code>/muddat Pasport 2027-05-01</code>" };
+  return { title: rest.slice(0, 80), date: d.iso, remindDays };
+}
+
+function expiryRemindLabel(remindDays) {
+  return normalizeExpiryRemindDays(remindDays)
+    .map((d) => (d === 0 ? "o'sha kuni" : `${d} kun oldin`))
+    .join(', ');
+}
+
+function sortedExpiryList(chatId) {
+  const list = (expiries[dataKey(chatId)] || []).filter((e) => e && e.date);
+  ensureExpiryIds(list);
+  return list.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)) || Number(a.id) - Number(b.id));
+}
+
+function ensureExpiryIds(list) {
+  for (const e of list) if (e && !e.id) e.id = nextNumericId(list);
+}
+
+export function addExpiry(chatId, input) {
+  const parsed = parseExpiryInput(input);
+  if (parsed.error) return { ok: false, error: parsed.error };
+  const key = dataKey(chatId);
+  if (!expiries[key]) expiries[key] = [];
+  const list = expiries[key];
+  if (list.length >= 100) return { ok: false, error: "Ro'yxat to'lgan (100 ta chegara)." };
+  const duplicate = list.find(
+    (e) => e && e.date === parsed.date && String(e.title).toLowerCase() === parsed.title.toLowerCase(),
+  );
+  if (duplicate) return { ok: false, error: "Bu muddat allaqachon ro'yxatda bor." };
+  const entry = {
+    id: nextNumericId(list),
+    chatId: String(chatId),
+    title: parsed.title,
+    date: parsed.date,
+    remindDays: parsed.remindDays,
+    notified: {},
+    created_at: new Date().toISOString(),
+  };
+  list.push(entry);
+  saveState();
+  return { ok: true, entry };
+}
+
+export function deleteExpiry(chatId, id) {
+  const list = expiries[dataKey(chatId)] || [];
+  const idx = list.findIndex((e) => e && String(e.id) === String(id));
+  if (idx < 0) return null;
+  const [removed] = list.splice(idx, 1);
+  saveState();
+  return removed;
+}
+
+export function deleteExpiryByNumber(chatId, number) {
+  const list = sortedExpiryList(chatId);
+  const idx = Number(number) - 1;
+  if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return null;
+  return deleteExpiry(chatId, list[idx].id);
+}
+
+/** Muddat tugashiga necha kun qolgani (o'tgan bo'lsa manfiy). */
+export function daysUntilExpiry(expiry, now = tashkentParts()) {
+  const iso = String(expiry?.date || '');
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  const today = String(now?.date || '').slice(0, 10);
+  const t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
+  if (!m || !t || !validYmd(Number(m[1]), Number(m[2]), Number(m[3]))) return null;
+  return Math.round((isoDateToUtcMs(iso) - isoDateToUtcMs(today)) / 86400000);
+}
+
+function expiryStatusText(daysLeft) {
+  if (daysLeft === null) return 'sana noma’lum';
+  if (daysLeft < 0) return `muddati o'tgan (${Math.abs(daysLeft)} kun oldin)`;
+  if (daysLeft === 0) return 'bugun oxirgi kun';
+  if (daysLeft === 1) return 'ertaga tugaydi';
+  return `${daysLeft} kun qoldi`;
+}
+
+export function expiryAddedText(entry, nowInfo = null) {
+  const daysLeft = daysUntilExpiry(entry, nowInfo || tashkentParts());
+  return [
+    "🧾 <b>Muddat qo'shildi!</b>",
+    '',
+    `📌 <b>${escapeHtml(entry.title)}</b>`,
+    `📅 Muddat: <b>${escapeHtml(formatFullUzDate(entry.date))}</b>`,
+    daysLeft !== null ? `⏳ Holat: <i>${escapeHtml(expiryStatusText(daysLeft))}</i>` : '',
+    `🔔 Eslatma: ${escapeHtml(expiryRemindLabel(entry.remindDays))}`,
+    '📋 Ro‘yxat: <code>/muddatlar</code>',
+  ]
+    .filter((line, i, arr) => line !== '' || (i > 0 && arr[i - 1] !== ''))
+    .join('\n');
+}
+
+export function expiryListView(chatId, nowInfo = null) {
+  const list = sortedExpiryList(chatId);
+  if (!list.length) {
+    return {
+      text:
+        '🧾 <b>MUDDAT KUZATUVI</b>\n\n' +
+        "<blockquote>Hozircha muddatlar yo'q.\n➕ Qo'shish: <code>/muddat Pasport 2027-05-01</code>\n" +
+        "Yoki: <code>/muddat Internet 2027-01-15 5 kun oldin</code></blockquote>",
+      keyboard: [],
+    };
+  }
+  const now = nowInfo || tashkentParts();
+  const maxShown = 15;
+  const shown = list.slice(0, maxShown);
+  const lines = [`🧾 <b>MUDDATLAR</b> · <i>${list.length} ta</i>`, ''];
+  const rows = [];
+  shown.forEach((e, i) => {
+    const daysLeft = daysUntilExpiry(e, now);
+    lines.push(
+      `<b>${i + 1}.</b> <b>${escapeHtml(e.title)}</b> — 📅 ${escapeHtml(formatFullUzDate(e.date))} <i>(${escapeHtml(expiryStatusText(daysLeft))})</i>`,
+    );
+    lines.push(`   🔔 ${escapeHtml(expiryRemindLabel(e.remindDays))}`);
+    rows.push([{ text: `🗑 ${shortText(e.title, 22)}`, callback_data: `exp:del:${e.id}` }]);
+  });
+  if (list.length > maxShown) lines.push(`<i>… yana ${list.length - maxShown} ta</i>`);
+  lines.push('', '🗑 O‘chirish: tugma yoki <code>/muddat_ochir N</code>');
+  return { text: lines.join('\n'), keyboard: rows };
+}
+
+export function expiriesDue(now = tashkentParts(), source = expiries) {
+  const out = [];
+  for (const [key, list] of Object.entries(source || {})) {
+    for (const entry of Array.isArray(list) ? list : []) {
+      if (!entry || !/^\d{4}-\d{2}-\d{2}$/.test(String(entry.date || ''))) continue;
+      const daysLeft = daysUntilExpiry(entry, now);
+      if (daysLeft === null || daysLeft < 0) continue;
+      if (!normalizeExpiryRemindDays(entry.remindDays).includes(daysLeft)) continue;
+      if (!entry.notified || typeof entry.notified !== 'object') entry.notified = {};
+      const notifyKey = `${entry.date}:${daysLeft}`;
+      if (entry.notified[notifyKey]) continue;
+      out.push({
+        chatId: String(entry.chatId || key),
+        expiry: entry,
+        daysLeft,
+        key: notifyKey,
+      });
+    }
+  }
+  return out;
+}
+
+export function buildExpiryReminderText(item) {
+  const e = item?.expiry || {};
+  const daysLeft = Number(item?.daysLeft) || 0;
+  const when =
+    daysLeft === 0
+      ? '🔴 <b>Bugun oxirgi kun!</b>'
+      : daysLeft === 1
+        ? '🟠 <b>Ertaga muddati tugaydi!</b>'
+        : `⏳ Muddat tugashiga <b>${daysLeft} kun</b> qoldi.`;
+  return [
+    '🧾 <b>MUDDAT ESLATMASI</b>',
+    '',
+    `📌 <b>${escapeHtml(e.title || 'Muddat')}</b>`,
+    `📅 Muddat: <b>${escapeHtml(formatFullUzDate(e.date))}</b>`,
+    when,
+    '',
+    "🔄 Kerak bo'lsa, muddatni oldindan yangilab qo'ying.",
+  ].join('\n');
+}
+
+/** Muddat tugashidan oldin (belgilangan kunlarda) va o'sha kuni eslatadi. */
+export async function processExpiryReminders(now = tashkentParts(), deps = {}) {
+  const {
+    source = expiries,
+    send = (chatId, text) => sendMessage(chatId, text, mainKeyboard()),
+    save = saveState,
+    isSleep = isSleepTime,
+  } = deps;
+  if (isSleep(now)) return { sent: 0, skipped: true };
+  const due = expiriesDue(now, source);
+  let sent = 0;
+  for (const item of due) {
+    const ok = await send(item.chatId, buildExpiryReminderText(item));
+    if (!ok) {
+      console.error(`🧾 Muddat eslatmasi yuborilmadi: chat=${item.chatId}`);
+      continue;
+    }
+    item.expiry.notified[item.key] = true;
+    sent += 1;
+  }
+  if (sent > 0) save();
+  return { sent };
+}
+
+// ---------------------------------------------------------------------------
+// 💱 Valyuta kursi (USD/UZS — Markaziy bank, zaxira: open.er-api.com)
+// ---------------------------------------------------------------------------
+const CURRENCY_TTL_MS = 30 * 60 * 1000;
+let currencyCache = { info: null, at: 0 };
+
+export function clearCurrencyCache() {
+  currencyCache = { info: null, at: 0 };
+}
+
+export function formatNumberUz(value, { decimals = 2, trimZeros = false } = {}) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  let fixed = Math.abs(n).toFixed(Math.max(0, Math.min(8, decimals)));
+  let [int, frac] = fixed.split('.');
+  int = int.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  if (trimZeros && frac) frac = frac.replace(/0+$/, '');
+  return `${n < 0 ? '-' : ''}${int}${frac ? `,${frac}` : ''}`;
+}
+
+export function parseCbuUsdRate(json) {
+  const list = Array.isArray(json) ? json : [];
+  const usd = list.find((item) => item && String(item.Ccy || '').toUpperCase() === 'USD');
+  if (!usd) return null;
+  const rate = Number(String(usd.Rate ?? '').replace(',', '.'));
+  const nominal = Number(String(usd.Nominal ?? '1').replace(',', '.')) || 1;
+  if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(nominal) || nominal <= 0) return null;
+  return {
+    rate: Number((rate / nominal).toFixed(6)),
+    date: String(usd.Date || '').trim() || null,
+    source: 'CBU',
+  };
+}
+
+export function parseErApiUsdRate(json) {
+  if (!json || json.result !== 'success') return null;
+  const rate = Number(json?.rates?.UZS);
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  let date = null;
+  if (json.time_last_update_utc) {
+    const d = new Date(json.time_last_update_utc);
+    if (!Number.isNaN(d.getTime())) {
+      date = `${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`;
+    }
+  }
+  return { rate, date, source: 'open.er-api.com' };
+}
+
+export async function fetchUsdUzsRate({
+  force = false,
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+  timeoutMs = 10000,
+} = {}) {
+  if (!force && currencyCache.info && nowMs - currencyCache.at < CURRENCY_TTL_MS) {
+    return currencyCache.info;
+  }
+  const sources = [
+    {
+      url: 'https://cbu.uz/uz/arkhiv-kursov-valyut/json/',
+      headers: { Accept: 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; LegendAiBot/1.0)' },
+      parse: parseCbuUsdRate,
+    },
+    {
+      url: 'https://open.er-api.com/v6/latest/USD',
+      headers: { Accept: 'application/json' },
+      parse: parseErApiUsdRate,
+    },
+  ];
+  for (const src of sources) {
+    try {
+      const res = await fetchImpl(src.url, {
+        headers: src.headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res?.ok) continue;
+      const json = await res.json();
+      const info = src.parse(json);
+      if (info) {
+        const data = { ...info, fetchedAt: new Date(nowMs).toISOString() };
+        currencyCache = { info: data, at: nowMs };
+        return data;
+      }
+    } catch (err) {
+      console.error('Valyuta kursi xatosi:', err.message);
+    }
+  }
+  return null;
+}
+
+/** «100$», «$100», «100 usd», «500000 so'm» kabi so'rovni tahlil qiladi. */
+export function parseCurrencyQuery(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return null;
+  const hasDollar = /\$|usd|dollar|dolar|aqsh\s+dollar/i.test(raw);
+  const hasSum = /so['’‘`ʻʼ]?m|sum|uzs|сўм|сум/i.test(raw);
+  if (!hasDollar && !hasSum) return null;
+  const from = hasSum && !hasDollar ? 'UZS' : 'USD';
+  const cleaned = raw.replace(/\$/g, ' ').replace(/(?:usd|dollar|dolar|aqsh\s+dollari|so['’‘`ʻʼ]?m|sum|uzs|сўм|сум)/gi, ' ');
+  const m = /\d[\d\s]*(?:[.,]\d+)?/.exec(cleaned);
+  if (!m) return null;
+  let numStr = m[0].replace(/\s+/g, '');
+  if (/^\d+,\d{3}$/.test(numStr)) numStr = numStr.replace(',', '');
+  else numStr = numStr.replace(',', '.');
+  const amount = Number(numStr);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return { amount, from };
+}
+
+export function convertUsdToUzs(amount, rate) {
+  return Math.round(Number(amount) * Number(rate) * 100) / 100;
+}
+
+export function convertUzsToUsd(amount, rate) {
+  return Math.round((Number(amount) / Number(rate)) * 100) / 100;
+}
+
+export function formatCurrencyLine(info) {
+  const rate = Number(info?.rate);
+  if (!Number.isFinite(rate) || rate <= 0) return '';
+  const date = info?.date ? ` <i>· ${escapeHtml(info.date)}</i>` : '';
+  return `💱 <b>USD/UZS:</b> 1$ = <b>${formatNumberUz(rate, { decimals: 2 })} so'm</b>${date}`;
+}
+
+export function buildCurrencyView(info, query = null) {
+  if (!info || !Number.isFinite(Number(info.rate)) || Number(info.rate) <= 0) {
+    return "💱 <b>VALYUTA KURSI</b>\n\n⚠️ Kursni hozir olib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.";
+  }
+  const rate = Number(info.rate);
+  const rateText = formatNumberUz(rate, { decimals: 2 });
+  const dateText = info.date ? `\n📅 Sana: <i>${escapeHtml(info.date)}</i>` : '';
+  const sourceText = info.source ? `\n🏦 Manba: <i>${escapeHtml(info.source)}</i>` : '';
+  if (!query || !query.amount || !query.from) {
+    return [
+      '💱 <b>VALYUTA KURSI</b>',
+      '',
+      `🇺🇸 <b>1 USD = ${rateText} so\'m</b>${dateText}${sourceText}`,
+      '',
+      '💡 Hisoblash uchun:',
+      '• <code>/kurs 100$</code> — 100 dollar necha so‘m',
+      '• <code>/kurs 500000 so\'m</code> — so‘mda necha dollar',
+    ].join('\n');
+  }
+  if (query.from === 'UZS') {
+    const uzsText = formatNumberUz(query.amount, { decimals: 0 });
+    const usdText = formatNumberUz(convertUzsToUsd(query.amount, rate), { decimals: 2, trimZeros: true });
+    return [
+      '💵 <b>Valyuta hisobi</b>',
+      '',
+      `<b>${uzsText} so'm = ${usdText} USD</b>`,
+      '',
+      `🇺🇸 Kurs: 1 USD = ${rateText} so'm${dateText}${sourceText}`,
+    ].join('\n');
+  }
+  const usdText = formatNumberUz(query.amount, { decimals: 2, trimZeros: true });
+  const uzsText = formatNumberUz(convertUsdToUzs(query.amount, rate), { decimals: 0 });
+  return [
+    '💵 <b>Valyuta hisobi</b>',
+    '',
+    `<b>${usdText} USD = ${uzsText} so'm</b>`,
+    '',
+    `🇺🇸 Kurs: 1 USD = ${rateText} so'm${dateText}${sourceText}`,
+  ].join('\n');
+}
+
+async function sendCurrencyView(chatId, arg = '') {
+  const raw = String(arg || '').trim();
+  const query = parseCurrencyQuery(raw);
+  const plainWord = /^(?:kurs|usd|dollar|aqsh\s+dollari|valyuta)?$/i.test(raw);
+  if (raw && !query && !plainWord) {
+    await sendWithMenu(
+      chatId,
+      "💱 <b>VALYUTA KURSI</b>\n\nFoydalanish:\n• <code>/kurs</code> — USD/UZS kursi\n• <code>/kurs 100$</code> — 100 dollar necha so'm\n• <code>/kurs 500000 so'm</code> — so'mda necha dollar",
+    );
+    return;
+  }
+  const info = await fetchUsdUzsRate().catch((err) => {
+    console.error('Valyuta kursi xatosi:', err.message);
+    return null;
+  });
+  await sendWithMenu(chatId, buildCurrencyView(info, query));
+}
+
+// ---------------------------------------------------------------------------
+// 🔐 Parol generatori va seyf parollari kuchi hisoboti
+// ---------------------------------------------------------------------------
+const PASSWORD_SETS = [
+  'abcdefghijkmnopqrstuvwxyz', // l yo'q
+  'ABCDEFGHJKLMNPQRSTUVWXYZ', // I, O yo'q
+  '23456789', // 0, 1 yo'q
+  '!@#$%^&*-_=+?',
+];
+const GEN_PASSWORD_MIN_LENGTH = 8;
+const GEN_PASSWORD_MAX_LENGTH = 128;
+
+/** Kriptografik jihatdan xavfsiz tasodifiy parol (kamida 8, ko'pi bilan 128 belgi). */
+export function generatePassword(length = 16, { randomInt = crypto.randomInt } = {}) {
+  const n = Number(length);
+  const len = Number.isFinite(n)
+    ? Math.max(GEN_PASSWORD_MIN_LENGTH, Math.min(GEN_PASSWORD_MAX_LENGTH, Math.trunc(n)))
+    : 16;
+  const all = PASSWORD_SETS.join('');
+  const chars = PASSWORD_SETS.map((set) => set[randomInt(set.length)]);
+  while (chars.length < len) chars.push(all[randomInt(all.length)]);
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+const PASSWORD_STRENGTH_LABELS = ['Juda zaif', 'Zaif', "O'rta", 'Kuchli', 'Juda kuchli'];
+
+/** Parol kuchini baholaydi (parolning o'zi qaytarilmaydi). */
+export function analyzePasswordStrength(password) {
+  const pwd = String(password ?? '');
+  if (!pwd) {
+    return { score: 0, label: PASSWORD_STRENGTH_LABELS[0], entropyBits: 0, length: 0, categories: 0 };
+  }
+  let pool = 0;
+  let categories = 0;
+  if (/[a-z]/.test(pwd)) { pool += 26; categories += 1; }
+  if (/[A-Z]/.test(pwd)) { pool += 26; categories += 1; }
+  if (/[0-9]/.test(pwd)) { pool += 10; categories += 1; }
+  if (/[^A-Za-z0-9\s]/.test(pwd)) { pool += 33; categories += 1; }
+  if (/[^\x00-\x7F]/.test(pwd)) pool += 100;
+  if (pool <= 0) pool = 2;
+  let entropy = pwd.length * Math.log2(pool);
+  const unique = new Set(pwd).size;
+  if (pwd.length >= 6 && unique <= 2) entropy *= 0.5;
+  if (/^(.)\1+$/.test(pwd)) entropy = Math.min(entropy, 8);
+  if (/^(?:password|parol|admin|qwerty|abc123|iloveyou|welcome|letmein)/i.test(pwd)) {
+    entropy = Math.min(entropy, 24);
+  }
+  if (/^\d+$/.test(pwd)) entropy = Math.min(entropy, 32);
+  const entropyBits = Math.round(entropy);
+  let score = entropyBits < 28 ? 0 : entropyBits < 40 ? 1 : entropyBits < 60 ? 2 : entropyBits < 80 ? 3 : 4;
+  if (/^\d+$/.test(pwd)) score = Math.min(score, 1);
+  return {
+    score,
+    label: PASSWORD_STRENGTH_LABELS[score],
+    entropyBits,
+    length: pwd.length,
+    categories,
+  };
+}
+
+export function buildPasswordGenText(password) {
+  const s = analyzePasswordStrength(password);
+  return [
+    '🔐 <b>TASODIFIY PAROL</b>',
+    '',
+    `<code>${escapeHtml(password)}</code>`,
+    '',
+    `📏 Uzunlik: <b>${s.length}</b> belgi`,
+    `💪 Kuch: <b>${escapeHtml(s.label)}</b> <i>(≈${s.entropyBits} bit)</i>`,
+    '',
+    "🛡 Parol faqat sizga ko'rinadi — kerak bo'lsa xabarni o'chirib tashlang.",
+  ].join('\n');
+}
+
+export function vaultStrengthReport(chatId) {
+  const list = (passwords[dataKey(chatId)] || []).filter(Boolean);
+  if (!list.length) {
+    return {
+      text:
+        '💪 <b>PAROLLAR KUCHI HISOBOTI</b>\n\n' +
+        "<blockquote>Hozircha seyfda parollar yo'q.\n➕ Qo'shish: <code>/parollar</code></blockquote>",
+      total: 0,
+      weakCount: 0,
+      items: [],
+    };
+  }
+  const items = list.map((p) => {
+    const name = String(p.name || 'Parol').slice(0, 100);
+    const secret = decryptSecret(p.secret);
+    if (secret === null) {
+      return { name, score: -1, label: "Ochib bo'lmadi", entropyBits: 0, length: 0, status: 'locked' };
+    }
+    const s = analyzePasswordStrength(secret);
+    return {
+      name,
+      score: s.score,
+      label: s.label,
+      entropyBits: s.entropyBits,
+      length: s.length,
+      status: 'ok',
+    };
+  });
+  const weakCount = items.filter((i) => i.status === 'ok' && i.score <= 2).length;
+  const lines = [
+    '💪 <b>PAROLLAR KUCHI HISOBOTI</b>',
+    '',
+    `<blockquote>🔑 Jami: <b>${items.length} ta</b> · ⚠️ Kuchsiz/o‘rta: <b>${weakCount} ta</b>\n🔒 Parollarning o'zi ko'rsatilmaydi.</blockquote>`,
+    '',
+  ];
+  const maxShown = 25;
+  items.slice(0, maxShown).forEach((item, i) => {
+    const icon = item.score >= 3 ? '🟢' : item.score === 2 ? '🟡' : item.score >= 0 ? '🔴' : '⚪';
+    const bits = item.status === 'ok' ? ` · <code>${item.entropyBits} bit</code>` : '';
+    lines.push(`${i + 1}. ${icon} <b>${escapeHtml(item.name)}</b> — ${escapeHtml(item.label)}${bits}`);
+  });
+  if (items.length > maxShown) lines.push(`<i>… yana ${items.length - maxShown} ta</i>`);
+  lines.push('');
+  if (weakCount > 0) {
+    lines.push(`⚠️ <b>${weakCount} ta parolni almashtirish tavsiya etiladi.</b>`);
+  } else {
+    lines.push('✅ <b>Barcha parollar yetarlicha kuchli.</b>');
+  }
+  lines.push('🔐 Yangi kuchli parol: <code>/parolgen 20</code>');
+  return { text: lines.join('\n'), total: items.length, weakCount, items };
+}
+
+function passwordLengthArg(arg) {
+  const raw = String(arg || '').trim();
+  if (!raw) return 16;
+  if (!/^\d{1,3}$/.test(raw)) return null;
+  const n = Number(raw);
+  if (n < GEN_PASSWORD_MIN_LENGTH || n > GEN_PASSWORD_MAX_LENGTH) return null;
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// 🎵 Qo'shiqni aniqlash (Shazam: shazamio-core + OGG/Opus dekoder)
+// ---------------------------------------------------------------------------
+const SHAZAM_SAMPLE_SECONDS = 30;
+const SHAZAM_TIMEOUT_MS = 20000;
+
+export function isSongRequestText(text) {
+  const s = normalizeUzbekText(String(text || '')).toLowerCase();
+  if (!s) return false;
+  if (/shazam/.test(s)) return true;
+  const word = "(?:qo'?shiq\\w*|qoshiq\\w*|musiqa\\w*|ashula\\w*|trek\\w*|tarona\\w*)";
+  const ask = "(?:top\\w*|aniqla\\w*|nomi\\w*|qanday|qaysi|ayt\\w*|bil\\w*)";
+  const re = new RegExp(`\\b${word}[^.!?\\n]{0,40}\\b${ask}\\b|\\b(?:qanday|qaysi)\\b[^.!?\\n]{0,30}\\b${word}`, 'iu');
+  return re.test(s);
+}
+
+function isOggOpusBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 36) return false;
+  if (buffer.subarray(0, 4).toString('latin1') !== 'OggS') return false;
+  return buffer.subarray(0, Math.min(buffer.length, 1024)).includes(Buffer.from('OpusHead', 'latin1'));
+}
+
+/** Float32 PCM kanallarini 16-bit mono WAV faylga aylantiradi. */
+export function floatPcmToWav(channels, sampleRate = 48000) {
+  const chs = (Array.isArray(channels) ? channels : [channels]).filter((c) => c && c.length);
+  const first = chs[0] || new Float32Array(0);
+  const n = first.length;
+  const wav = Buffer.alloc(44 + n * 2);
+  const sr = Math.max(8000, Math.round(Number(sampleRate) || 48000));
+  wav.write('RIFF', 0, 'latin1');
+  wav.writeUInt32LE(36 + n * 2, 4);
+  wav.write('WAVE', 8, 'latin1');
+  wav.write('fmt ', 12, 'latin1');
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sr, 24);
+  wav.writeUInt32LE(sr * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36, 'latin1');
+  wav.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += 1) {
+    let sample = 0;
+    for (const ch of chs) sample += Number(ch[i]) || 0;
+    sample = Math.max(-1, Math.min(1, sample / chs.length));
+    wav.writeInt16LE(Math.round(sample * 32767), 44 + i * 2);
+  }
+  return wav;
+}
+
+async function decodeOggOpusToWav(buffer) {
+  let decoder = null;
+  try {
+    decoder = new OggOpusDecoder();
+    await decoder.ready;
+    const out = await decoder.decodeFile(new Uint8Array(buffer));
+    if (!out || !out.channelData || !out.channelData.length || !out.samplesDecoded) {
+      throw new Error("Opus audio bo'sh");
+    }
+    return floatPcmToWav(out.channelData, out.sampleRate || 48000);
+  } finally {
+    try {
+      decoder?.free();
+    } catch {
+      // bo'shatish xatosi muhim emas
+    }
+  }
+}
+
+/** Shazam kutubxonasi tushunadigan audio baytlarini tayyorlaydi (Opus → WAV). */
+export async function prepareAudioForShazam(buffer) {
+  const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  if (!b.length) throw new Error("Audio bo'sh");
+  if (isOggOpusBuffer(b)) return decodeOggOpusToWav(b);
+  return b;
+}
+
+/** Audio baytlaridan Shazam imzolarini oladi va wasm xotirasini bo'shatadi. */
+export function buildShazamSignatures(audioBytes, { recognize = recognizeBytes, seconds = SHAZAM_SAMPLE_SECONDS } = {}) {
+  const recognized = recognize(new Uint8Array(audioBytes), 0, seconds);
+  const sigs = [];
+  try {
+    for (const sig of recognized || []) {
+      const samplems = Math.round(Number(sig?.samplems) || 0);
+      if (sig?.uri && samplems > 0) sigs.push({ uri: String(sig.uri), samplems });
+    }
+  } finally {
+    for (const sig of recognized || []) {
+      try {
+        sig?.free?.();
+      } catch {
+        // xotira allaqachon bo'shatilgan bo'lishi mumkin
+      }
+    }
+  }
+  return sigs;
+}
+
+/** Shazam javobidan qo'shiq ma'lumotlarini ajratadi (moslik bo'lmasa null). */
+export function parseShazamResponse(json) {
+  if (!json || typeof json !== 'object') return null;
+  if (Array.isArray(json.matches) && json.matches.length === 0) return null;
+  const track = json.track;
+  if (!track || !track.title) return null;
+  const sections = Array.isArray(track.sections) ? track.sections : [];
+  const songSection = sections.find((s) => s && s.type === 'SONG') || sections[0] || {};
+  const metadata = Array.isArray(songSection.metadata) ? songSection.metadata : [];
+  const meta = (title) =>
+    String(metadata.find((m) => m && String(m.title || '').toLowerCase() === title)?.text || '').trim();
+  return {
+    title: String(track.title || '').trim(),
+    artist: String(track.subtitle || '').trim(),
+    album: meta('album'),
+    year: meta('released') || meta('year'),
+    genre: String(track.genres?.primary || '').trim(),
+  };
+}
+
+export async function requestShazamMatch(signature, {
+  fetchImpl = fetch,
+  language = 'en-US',
+  timeoutMs = SHAZAM_TIMEOUT_MS,
+  nowMs = Date.now(),
+} = {}) {
+  if (!signature?.uri) return null;
+  const uuid = () => crypto.randomUUID().toUpperCase();
+  const params = new URLSearchParams({
+    sync: 'true',
+    webv3: 'true',
+    sampling: 'true',
+    connected: '',
+    shazamapiversion: 'v3',
+    sharehub: 'true',
+    hubv5minorversion: 'v5.1',
+    hidelb: 'true',
+    video: 'v3',
+  });
+  const url = `https://amp.shazam.com/discovery/v5/en/US/iphone/-/tag/${uuid()}/${uuid()}?${params.toString()}`;
+  const payload = {
+    timezone: 'Europe/Paris',
+    signature: { uri: signature.uri, samplems: Math.round(Number(signature.samplems) || 0) },
+    timestamp: nowMs,
+    context: {},
+    geolocation: {},
+  };
+  const res = await fetchImpl(url, {
+    method: 'POST',
+    headers: {
+      'X-Shazam-Platform': 'IPHONE',
+      'X-Shazam-AppVersion': '14.1.0',
+      Accept: '*/*',
+      'Content-Type': 'application/json',
+      'Accept-Language': language,
+      'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (res.status === 204 || res.status === 404) return null;
+  if (!res.ok) throw new Error(`Shazam HTTP ${res.status}`);
+  return parseShazamResponse(await res.json());
+}
+
+/** Audio parcha (ovozli xabar, audio fayl) bo'yicha qo'shiqni aniqlaydi. */
+export async function recognizeSongBuffer(buffer, opts = {}) {
+  const {
+    fetchImpl = fetch,
+    prepare = prepareAudioForShazam,
+    signatures = buildShazamSignatures,
+    lookup = requestShazamMatch,
+    maxAttempts = 3,
+    language = 'en-US',
+  } = opts;
+  try {
+    const audioBytes = await prepare(buffer);
+    const sigs = await signatures(audioBytes);
+    if (!sigs.length) return { status: 'no_match' };
+    const n = sigs.length;
+    const mid = Math.floor(n / 2);
+    const order = [...new Set([mid, 0, n - 1])].filter((i) => i >= 0 && i < n).slice(0, maxAttempts);
+    let hadError = false;
+    for (const i of order) {
+      try {
+        const match = await lookup(sigs[i], { fetchImpl, language });
+        if (match) return { status: 'match', track: match };
+      } catch (err) {
+        hadError = true;
+        console.error("🎵 Shazam so'rovi xatosi:", redactSecrets(err?.message || err));
+      }
+    }
+    return { status: hadError ? 'error' : 'no_match' };
+  } catch (err) {
+    console.error("🎵 Audio tayyorlash/aniqlash xatosi:", redactSecrets(err?.message || err));
+    return { status: 'error', error: String(err?.message || 'xatolik') };
+  }
+}
+
+export function formatSongResult(result) {
+  if (result?.status === 'match' && result.track?.title) {
+    const t = result.track;
+    const lines = [
+      "🎵 <b>Qo'shiq topildi!</b>",
+      '',
+      `🎧 <b>Qo'shiq:</b> ${escapeHtml(t.title)}`,
+      `🎤 <b>Artist:</b> ${escapeHtml(t.artist || "Noma'lum")}`,
+    ];
+    if (t.album) lines.push(`💿 Albom: ${escapeHtml(t.album)}`);
+    if (t.year) lines.push(`📅 Yil: ${escapeHtml(t.year)}`);
+    if (t.genre) lines.push(`🎼 Janr: ${escapeHtml(t.genre)}`);
+    return lines.join('\n');
+  }
+  if (result?.status === 'error') {
+    return "⚠️ <b>Qo'shiqni aniqlashda xatolik yuz berdi.</b>\n\nBirozdan so'ng qayta urinib ko'ring yoki matn orqali qidiring.";
+  }
+  return (
+    "😔 <b>Qo'shiqni aniqlay olmadim.</b>\n\n" +
+    "<blockquote>5–10 soniyalik tiniqroq qo'shiq parchasini yuborib ko'ring.\n" +
+    "Shovqin kamroq bo'lgan joyda yozilgan parcha yaxshiroq natija beradi.</blockquote>"
+  );
+}
+
+async function sendSongRecognition(chatId, buffer) {
+  await bot.sendChatAction(chatId, 'typing').catch(() => {});
+  const result = await recognizeSongBuffer(buffer);
+  await sendWithMenu(chatId, formatSongResult(result));
+  return result;
+}
+
+async function sendBirthdaysList(chatId) {
+  const view = birthdaysListView(chatId);
+  await sendWithMenu(
+    chatId,
+    view.text,
+    view.keyboard.length ? { reply_markup: { inline_keyboard: view.keyboard } } : {},
+  );
+}
+
+async function sendExpiryList(chatId) {
+  const view = expiryListView(chatId);
+  await sendWithMenu(
+    chatId,
+    view.text,
+    view.keyboard.length ? { reply_markup: { inline_keyboard: view.keyboard } } : {},
+  );
+}
+
 async function sendNotesList(chatId) {
   const list = notes[dataKey(chatId)] || [];
   if (!list.length) {
@@ -5637,6 +6861,7 @@ export function buildHelpCaption() {
     '',
     '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b>',
     "📊 <b>Hisobot</b> · 🔑 <b>Parol qo'shish</b> · 🗂 <b>Ma'lumotlarim</b>",
+    "🎂 <b>Tug'ilgan kunlar</b> · 🧾 <b>Muddatlar</b> · 💱 <b>Valyuta kursi</b>",
     '',
     "💡 <i>To'liq yo'riqnoma keyingi xabarda.</i>",
   ].join('\n');
@@ -5650,24 +6875,18 @@ export function buildHelpText() {
     "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
     '',
     '🧭 <b>PASTKI TUGMALAR</b>',
-    '🌤 <b>Ob-havo</b> — Toshkent ob-havosi va ertangi prognoz',
-    "📋 <b>Vazifalar</b> — qo'shish, ro'yxat va holatni o'zgartirish",
-    '📝 <b>Yozuvlar</b> — barcha yozuvlaringiz',
-    '📊 <b>Hisobot</b> — chiroyli kunlik hisobot',
-    "🔑 <b>Parol qo'shish</b> — parollarni yashirin saqlash",
-    "🗂 <b>Ma'lumotlarim</b> — shaxsiy ma'lumotlarni ko'rish va o'chirish",
-    "❓ <b>Yordam</b> — shu yo'riqnoma",
+    '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b> · 📊 <b>Hisobot</b>',
+    "🔑 <b>Parol qo'shish</b> · 🗂 <b>Ma'lumotlarim</b> · ❓ <b>Yordam</b>",
+    "🎂 <b>Tug'ilgan kunlar</b> · 🧾 <b>Muddatlar</b> · 💱 <b>Valyuta kursi</b>",
     '',
     '📋 <b>VAZIFALAR</b>',
     "• «📋 Vazifalar» → <b>➕ Vazifa qo'shish</b> yoki <b>📋 Vazifalar ro'yxati</b>",
-    '• Raqamli tugmani bosing va holatni tanlang:',
-    "  <b>✅ Bajarildi</b> · <b>⏭ Qoldirildi</b> · <b>🏁 Tugatildi</b> · <b>🗑 O'chirish</b>",
+    "• Raqamli tugma: <b>✅ Bajarildi</b> · <b>⏭ Qoldirildi</b> · <b>🏁 Tugatildi</b> · <b>🗑 O'chirish</b>",
     "• 🏁 Tugatilgan vazifalar <b>48 soatdan so'ng</b> avtomatik o'chiriladi",
     '• Buyruqlar: <code>/todo matn</code> · <code>/done N</code> · <code>/del N</code>',
     '',
     '📅 <b>DARS JADVALI (SST-101)</b>',
-    '• <code>/bugun</code> — bugungi darslar',
-    '• <code>/ertaga</code> — ertangi darslar',
+    '• <code>/bugun</code> — bugungi darslar · <code>/ertaga</code> — ertangi darslar',
     '• AI ga «Ertaga qaysi darslarim bor?» deb yozing',
     '',
     '📝 <b>YOZUVLAR VA ESLATMALAR</b>',
@@ -5677,37 +6896,38 @@ export function buildHelpText() {
     "• Takrorlanuvchi: «har kuni soat 09:00 da dori ichish» · «har dushanba, chorshanba soat 10:00 da ...» · «har 2 kunda ...» · «har oyning 1-sanasida ...»",
     '',
     '🎤 <b>OVOZLI XABAR</b>',
-    "• Ovozli xabar yuborsangiz, u matnga aylanadi va xuddi matndek bajariladi",
-    "• Masalan: «vazifa qo'sh: ertaga doktorga borish» · «yozib qo'y: ...»",
-    "• «eslatib qo'y, soat 14:30 da dori ichish» — vaqtini aytsangiz eslatma qo'yiladi",
+    "• Ovozli xabar matnga aylanadi va xuddi matndek bajariladi: «vazifa qo'sh: ertaga doktorga borish» · «eslatib qo'y, soat 14:30 da dori ichish»",
     "• Boshqa savollarni ovozda aytsangiz ham AI javob beradi",
+    "• 🎵 Ovozli xabar yoki audio parcha yuboring — qo'shiq nomi va artisti topiladi (yoki «qo'shiqni top» deb yozing)",
+    '',
+    "🎂 <b>TUG'ILGAN KUNLAR</b>",
+    '• <code>/tugilgan Ali 25.12</code> · <code>/tugilganlar</code> · <code>/tugilgan_ochir N</code>',
+    "• 3 kun oldin va o'sha kuni eslatib, tayyor tabrik matnini yuboradi",
+    '',
+    '🧾 <b>MUDDAT KUZATUVI</b>',
+    '• <code>/muddat Pasport 2027-05-01</code> · <code>/muddatlar</code> · <code>/muddat_ochir N</code>',
+    "• Pasport, ID, internet yoki to'lov muddati tugashidan oldin eslatadi (<code>... 5 kun oldin</code>)",
+    '',
+    '💱 <b>VALYUTA VA PAROLLAR</b>',
+    "• <code>/kurs</code> · <code>/kurs 100$</code> · <code>/kurs 500000 so'm</code> — USD/UZS kursi (kunlik hisobotda ham)",
+    '• <code>/parolgen 20</code> — kuchli tasodifiy parol (8–128 belgi) · <code>/parolsifati</code> — seyf parollari kuchi',
     '',
     '⏰ <b>AVTOMATIK XABARLAR</b>',
-    `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
-    `📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
+    `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b> · 📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
     `🛡 Xavfsizlik hisoboti — har kuni <b>${SECURITY_REPORT_LABEL}</b> (faqat egasiga)`,
     '• <code>/digest on | off</code> · <code>/hisobot on | off</code> · <code>/xavfsizlik</code>',
-    `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi`,
-    "• Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi",
+    `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi; tunda rejalashtirilgan eslatma bo'lsa, uyg'oq qoladi`,
     '',
     '🤖 <b>MEDIA VA KUZATUV (FAQAT SO‘RALGANDA)</b>',
-    "• «Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor» — so'raganingizda bir marta qidiradi, avval ro'yxat ko'rsatiladi, tasdiqlaysiz. Fonda o'zi yubormaydi",
-    "• «PUBG haqida yangi xabar kelsa menga xabar ber» yoki «Aziz yozsa menga xabar ber» — so'raganingizda oxirgi 24 soatdagi xabarlarni bir marta tekshiradi. Fonda kuzatmaydi",
+    "• «Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor» — so'ralganda bir marta qidiradi, ro'yxatni tasdiqlaysiz; fonda o'zi yubormaydi",
+    "• «PUBG haqida yangi xabar kelsa menga xabar ber» · «Aziz yozsa menga xabar ber» — oxirgi 24 soatni bir marta tekshiradi; fonda kuzatmaydi",
     '• Yordam: <code>/avto</code> · <code>/kuzatuv</code>',
     '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
-    '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
-    "• <code>/weather [shahar]</code> — ob-havo · <code>/malumot</code> — shaxsiy ma'lumotlar",
-    '• <code>/parollar</code> — parollar seyfi',
-    '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
+    '• <code>/ai savol</code> · <code>/cancel</code> · <code>/weather [shahar]</code> · <code>/malumot</code> · <code>/parollar</code>',
+    '• <code>/calc ifoda</code> · <code>/translate</code> · <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
     '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
-    '',
-    '📤 <b>SAQLANGAN XABARLARDAN MEDIA YUBORISH</b>',
-    "• Masalan: «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor» (matn yoki ovoz)",
-    "• Faqat o'z ulangan akkauntlaringiz o'rtasida; avval ro'yxat ko'rsatiladi, «✅ Yuborish» bilan tasdiqlaysiz",
-    "• Bir buyruqda ko'pi bilan 30 ta media; tasdiqlash 10 daqiqa amal qiladi",
-    '',
-    '• <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
+    "• Media yuborish: «Saqlangan xabarlardan PUBG rasmlarini topib 2-chi akkauntimga yubor» (matn/ovoz) — faqat o'z akkauntlaringiz o'rtasida, avval ro'yxat va «✅ Yuborish» bilan tasdiqlaysiz, 10 daqiqa amal qiladi, bir buyruqda 30 tagacha",
     '',
     "<blockquote>💡 Maslahat: shunchaki savolingizni yozing — AI darhol javob beradi.</blockquote>",
   ].join('\n');
@@ -5789,14 +7009,26 @@ export async function sendReport(chatId, arg = '', msg = null) {
     return;
   }
   saveState();
-  const [weatherData, schedule] = await Promise.all([
+  const [weatherData, schedule, currencyData] = await Promise.all([
     WEATHER_ENABLED ? weather.fetchWeather(WEATHER_CITY) : Promise.resolve(null),
     sst.fetchSchedule(),
+    fetchUsdUzsRate().catch((err) => {
+      console.error('Valyuta kursi xatosi:', err.message);
+      return null;
+    }),
   ]);
   const nowInfo = sst.tashkentNow();
   const chatSummary = await buildChatSummary(chatId, nowInfo.iso);
   const personalSummary = await preparePersonalSummary(nowInfo.iso, nowInfo);
-  const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary, personalSummary);
+  const text = buildDailyReport(
+    chatId,
+    nowInfo,
+    weatherData,
+    schedule,
+    chatSummary,
+    personalSummary,
+    currencyData,
+  );
   const enabled = sub.reportEnabled !== false;
   await sendWithMenu(
     chatId,
@@ -5886,6 +7118,9 @@ async function handleMenuRoute(chatId, route, msg = null) {
   if (route === 'notes') return sendNotesList(chatId);
   if (route === 'report') return sendReport(chatId, '', msg);
   if (route === 'vault') return sendVaultMenu(chatId);
+  if (route === 'birthdays') return sendBirthdaysList(chatId);
+  if (route === 'expiries') return sendExpiryList(chatId);
+  if (route === 'currency') return sendCurrencyView(chatId, '');
   if (route === 'personal') {
     return isAuthenticated(chatId)
       ? sendMessage(chatId, personalText(chatId))
@@ -5960,6 +7195,7 @@ Bu botga kirish uchun parol kerak.
       const chatId = String(msg.chat.id);
       let text = typeof msg.text === 'string' ? msg.text.trim() : '';
       const voiceMedia = !text ? msg.voice || msg.audio || msg.video_note || null : null;
+      const voiceCaption = voiceMedia && typeof msg.caption === 'string' ? msg.caption.trim() : '';
       if (!text && !voiceMedia) return;
 
       const user = getUser(chatId);
@@ -6040,7 +7276,7 @@ Bu botga kirish uchun parol kerak.
         return;
       }
 
-      // Ovozli xabar: avval matnga o'giramiz, keyin oddiy matn kabi qayta ishlaymiz
+      // Ovozli xabar / audio: qo'shiqni aniqlash, so'ng ovozni matnga o'girish
       let fromVoice = false;
       let voiceIntent = null;
       if (voiceMedia) {
@@ -6048,6 +7284,7 @@ Bu botga kirish uchun parol kerak.
           user.waitingForAdminPassword ||
           user.waitingForAdminCurrentPassword ||
           user.waitingForAdminConfirm ||
+          user.waitingForVaultName ||
           user.waitingForVaultValue
         ) {
           await sendMessage(chatId, "⚠️ Bu bosqichda ma'lumotni matn ko'rinishida kiriting.");
@@ -6056,6 +7293,11 @@ Bu botga kirish uchun parol kerak.
         try {
           await bot.sendChatAction(chatId, 'typing').catch(() => {});
           const mediaBuffer = await downloadTelegramFile(voiceMedia.file_id);
+          // Audio fayl yoki «qo'shiqni top» deb so'ralgan ovozli xabar: Shazam orqali aniqlaymiz
+          if (msg.audio || isSongRequestText(voiceCaption)) {
+            await sendSongRecognition(chatId, mediaBuffer);
+            return;
+          }
           const mime =
             voiceMedia.mime_type ||
             (msg.voice ? 'audio/ogg' : msg.audio ? 'audio/mpeg' : 'video/mp4');
@@ -6064,11 +7306,22 @@ Bu botga kirish uchun parol kerak.
             (msg.voice ? 'voice.ogg' : msg.audio ? 'audio.mp3' : 'video.mp4');
           const transcript = await transcribeAudioBuffer(mediaBuffer, mime, fileName);
           if (!transcript) {
+            // Nutq aniqlanmadi: ehtimol bu musiqa parchasi — avval qo'shiqni aniqlab ko'ramiz
+            const songResult = await recognizeSongBuffer(mediaBuffer);
+            if (songResult?.status === 'match') {
+              await sendWithMenu(chatId, formatSongResult(songResult));
+              return;
+            }
             const hint =
               OPENAI_API_KEY || QWEN_API_KEY
                 ? "🎙 Ovozni matnga o'girish xizmatida xatolik yuz berdi. Iltimos, qayta urinib ko'ring yoki matn yozing."
                 : "🎙 Ovozli xabarlarni tushunish uchun Railway'da <code>OPENAI_API_KEY</code> (yoki <code>QWEN_API_KEY</code>) kaliti kerak. Hozircha xabarni matn ko'rinishida yozing.";
             await sendMessage(chatId, hint);
+            return;
+          }
+          // Ovozda «qo'shiqni top» deyilgan bo'lsa — Shazam orqali aniqlaymiz
+          if (isSongRequestText(transcript)) {
+            await sendSongRecognition(chatId, mediaBuffer);
             return;
           }
           text = transcript;
@@ -6088,6 +7341,10 @@ Bu botga kirish uchun parol kerak.
           }
           const corrected = voiceIntent?.corrected ? voiceIntent.corrected : '';
           text = corrected || normalizeUzbekNumbers(transcript);
+          if (isSongRequestText(text)) {
+            await sendSongRecognition(chatId, mediaBuffer);
+            return;
+          }
           const correctedLine =
             corrected && corrected.toLowerCase() !== normalizeUzbekText(transcript).toLowerCase()
               ? `\n\n✅ <b>Tushundim:</b>\n<blockquote>${escapeHtml(corrected)}</blockquote>`
@@ -6908,6 +8165,39 @@ Yangi o'yin uchun /game yuboring.
           await editOrSendCallback(chatId, query, vaultListView(chatId));
           return;
         }
+        if (action === 'strength') {
+          const report = vaultStrengthReport(chatId);
+          await safeAnswerCallback(query);
+          await editOrSendCallback(chatId, query, {
+            text: report.text,
+            keyboard: [[{ text: '◀️ Seyfga qaytish', callback_data: 'vault:menu' }]],
+          });
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
+      if (data.startsWith('bday:')) {
+        const [, action, id] = data.split(':');
+        if (action === 'del') {
+          const removed = deleteBirthday(chatId, id);
+          await safeAnswerCallback(query, removed ? "🗑 O'chirildi" : '⚠️ Topilmadi');
+          await editOrSendCallback(chatId, query, birthdaysListView(chatId));
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
+      if (data.startsWith('exp:')) {
+        const [, action, id] = data.split(':');
+        if (action === 'del') {
+          const removed = deleteExpiry(chatId, id);
+          await safeAnswerCallback(query, removed ? "🗑 O'chirildi" : '⚠️ Topilmadi');
+          await editOrSendCallback(chatId, query, expiryListView(chatId));
+          return;
+        }
         await safeAnswerCallback(query);
         return;
       }
@@ -7141,6 +8431,152 @@ To'xtatish uchun /cancel yuboring.
       return;
     }
     await sendVaultMenu(chatId);
+  });
+
+  // 🔐 /parolgen [uzunlik] — kuchli tasodifiy parol (8–128 belgi)
+  command(/^\/parolgen(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const len = passwordLengthArg(match?.[1] || '');
+    if (len === null) {
+      await sendWithMenu(
+        chatId,
+        "⚠️ Uzunlikni <b>8</b> dan <b>128</b> gacha butun son qilib kiriting.\nMasalan: <code>/parolgen 20</code>",
+      );
+      return;
+    }
+    const password = generatePassword(len);
+    await sendWithMenu(chatId, buildPasswordGenText(password));
+  });
+
+  // 💪 /parolsifati (alias /parolkuchi) — seyf parollari kuchi hisoboti
+  command(/^\/(?:parolsifati|parolkuchi)(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const report = vaultStrengthReport(chatId);
+    await sendWithMenu(chatId, report.text);
+  });
+
+  // 🎂 /tugilgan [ism sana] — tug'ilgan kun qo'shish yoki ro'yxat
+  command(/^\/tugilgan(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const raw = (match?.[1] || '').trim();
+    if (!raw) {
+      await sendBirthdaysList(chatId);
+      return;
+    }
+    const res = addBirthday(chatId, raw);
+    if (!res.ok) {
+      await sendWithMenu(chatId, res.error);
+      return;
+    }
+    await sendWithMenu(chatId, birthdayAddedText(res.entry));
+  });
+
+  // /tugilganlar — tug'ilgan kunlar ro'yxati
+  command(/^\/tugilganlar(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    await sendBirthdaysList(chatId);
+  });
+
+  // /tugilgan_ochir [N]
+  command(/^\/tugilgan_ochir(?:@\w+)?(?:\s+(\d+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const number = match?.[1];
+    if (!number) {
+      await sendBirthdaysList(chatId);
+      return;
+    }
+    const removed = deleteBirthdayByNumber(chatId, number);
+    if (!removed) {
+      await sendWithMenu(chatId, `⚠️ <b>${escapeHtml(number)}</b>-tug'ilgan kun topilmadi.`);
+      return;
+    }
+    await sendWithMenu(
+      chatId,
+      `🗑 <b>${escapeHtml(removed.name)}</b> — tug'ilgan kun o'chirildi.\n\nRo'yxat: /tugilganlar`,
+    );
+  });
+
+  // 🧾 /muddat [nom sana] — muddat qo'shish yoki ro'yxat
+  command(/^\/muddat(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const raw = (match?.[1] || '').trim();
+    if (!raw) {
+      await sendExpiryList(chatId);
+      return;
+    }
+    const res = addExpiry(chatId, raw);
+    if (!res.ok) {
+      await sendWithMenu(chatId, res.error);
+      return;
+    }
+    await sendWithMenu(chatId, expiryAddedText(res.entry));
+  });
+
+  // /muddatlar — muddatlar ro'yxati
+  command(/^\/muddatlar(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    await sendExpiryList(chatId);
+  });
+
+  // /muddat_ochir [N]
+  command(/^\/muddat_ochir(?:@\w+)?(?:\s+(\d+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const number = match?.[1];
+    if (!number) {
+      await sendExpiryList(chatId);
+      return;
+    }
+    const removed = deleteExpiryByNumber(chatId, number);
+    if (!removed) {
+      await sendWithMenu(chatId, `⚠️ <b>${escapeHtml(number)}</b>-muddat topilmadi.`);
+      return;
+    }
+    await sendWithMenu(
+      chatId,
+      `🗑 <b>${escapeHtml(removed.title)}</b> — muddat o'chirildi.\n\nRo'yxat: /muddatlar`,
+    );
+  });
+
+  // 💱 /kurs [100$ | 500000 so'm] — USD/UZS kursi va hisob-kitob
+  command(/^\/(?:kurs|valyuta)(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    await sendCurrencyView(chatId, match?.[1] || '');
   });
 
   // /todo [matn]
@@ -7687,12 +9123,26 @@ async function processScheduledMessages(now) {
       }
     }
 
+    let currencyData = null;
+    if (due.morning.length || due.report.length) {
+      currencyData = await fetchUsdUzsRate().catch((err) => {
+        console.error('Valyuta kursi xatosi:', err.message);
+        return null;
+      });
+    }
+
     for (const chatId of due.morning) {
       const key = `morning:${chatId}`;
       scheduledLast[key] = now.date;
       saveState();
       try {
-        const text = await buildMorningDigest(chatId, sst.tashkentNow());
+        const text = await buildMorningDigest(
+          chatId,
+          sst.tashkentNow(),
+          undefined,
+          undefined,
+          currencyData,
+        );
         await sendMessage(chatId, text, mainKeyboard());
         console.log(`🌅 Ertalabki xabar yuborildi: chat=${chatId}, vaqt=${now.time}`);
       } catch (err) {
@@ -7713,7 +9163,15 @@ async function processScheduledMessages(now) {
         try {
           const chatSummary = await buildChatSummary(chatId, nowInfo.iso);
           const personalSummary = await preparePersonalSummary(nowInfo.iso, nowInfo);
-          const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary, personalSummary);
+          const text = buildDailyReport(
+            chatId,
+            nowInfo,
+            weatherData,
+            schedule,
+            chatSummary,
+            personalSummary,
+            currencyData,
+          );
           await sendMessage(chatId, text, mainKeyboard());
           console.log(`🌙 Kunlik hisobot yuborildi: chat=${chatId}, vaqt=${now.time}`);
         } catch (err) {
@@ -8281,6 +9739,22 @@ function startReminderLoop() {
     // 1) Oddiy eslatmalar (har kuni belgilangan vaqtda, kechikish oynasi bilan)
     await processDueReminders(now);
 
+    // 1.1) 🎂 Tug'ilgan kunlar (3 kun oldin va o'sha kuni) va 🧾 muddat eslatmalari
+    try {
+      const bRes = await processBirthdayReminders(now);
+      if (bRes?.sent) console.log(`🎂 Tug'ilgan kun eslatmasi yuborildi: ${bRes.sent} ta`);
+    } catch (err) {
+      recordMonitorError('birthday_reminder', err, { alert: false });
+      console.error('🎂 Tug‘ilgan kun eslatmasi xatosi:', redactSecrets(err));
+    }
+    try {
+      const eRes = await processExpiryReminders(now);
+      if (eRes?.sent) console.log(`🧾 Muddat eslatmasi yuborildi: ${eRes.sent} ta`);
+    } catch (err) {
+      recordMonitorError('expiry_reminder', err, { alert: false });
+      console.error('🧾 Muddat eslatmasi xatosi:', redactSecrets(err));
+    }
+
     // 2) Ertalabki xabar (06:30) va kunlik hisobot (23:00), catch-up bilan
     await processScheduledMessages(now);
 
@@ -8455,9 +9929,8 @@ function startSelfPing() {
 // ---------------------------------------------------------------------------
 // Botni ishga tushirish
 // ---------------------------------------------------------------------------
-async function registerBotCommands() {
-  try {
-    await bot.setMyCommands([
+export function buildBotCommands() {
+  return [
       { command: 'start', description: 'Botni ishga tushirish' },
       { command: 'ai', description: 'AI bilan suhbatlashish' },
       { command: 'help', description: 'Barcha buyruqlar' },
@@ -8466,6 +9939,15 @@ async function registerBotCommands() {
       { command: 'weather', description: 'Ob-havo' },
       { command: 'todo', description: 'Vazifalar' },
       { command: 'parollar', description: 'Parollar seyfi' },
+      { command: 'parolgen', description: 'Kuchli tasodifiy parol (8–128 belgi)' },
+      { command: 'parolsifati', description: 'Seyf parollari kuchi hisoboti' },
+      { command: 'tugilgan', description: "Tug'ilgan kun qo'shish yoki ro'yxat" },
+      { command: 'tugilganlar', description: "Tug'ilgan kunlar ro'yxati" },
+      { command: 'tugilgan_ochir', description: "Tug'ilgan kunni o'chirish (N)" },
+      { command: 'muddat', description: "Muddat qo'shish yoki ro'yxat" },
+      { command: 'muddatlar', description: "Muddatlar ro'yxati" },
+      { command: 'muddat_ochir', description: "Muddatni o'chirish (N)" },
+      { command: 'kurs', description: 'USD/UZS valyuta kursi va hisob-kitob' },
       { command: 'note', description: 'Yozuv qo\'shish' },
       { command: 'notes', description: 'Yozuvlar ro\'yxati' },
       { command: 'reminder', description: 'Eslatma qo\'yish' },
@@ -8482,7 +9964,12 @@ async function registerBotCommands() {
       { command: 'game', description: 'Raqamni topish o\'yini' },
       { command: 'stats', description: 'Statistika' },
       { command: 'logout', description: 'Chiqish' },
-    ]);
+  ];
+}
+
+async function registerBotCommands() {
+  try {
+    await bot.setMyCommands(buildBotCommands());
   } catch (err) {
     console.error('setMyCommands xatosi:', err.message);
   }

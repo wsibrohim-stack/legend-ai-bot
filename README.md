@@ -1,7 +1,8 @@
 # 🤖 LEGEND AI — @cslegend_ai_bot
 
-Kunlik yordamchi Telegram bot: AI suhbat, ovozli xabarlar, SST-101 dars jadvali, ob-havo,
-vazifalar, yozuvlar, eslatmalar, kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
+Kunlik yordamchi Telegram bot: AI suhbat, ovozli xabarlar, qo'shiqni aniqlash, SST-101 dars jadvali,
+ob-havo, valyuta kursi, vazifalar, yozuvlar, eslatmalar, tug'ilgan kunlar, hujjat/to'lov muddatlari,
+kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
 
 ## Pastki menyu tugmalari
 
@@ -10,13 +11,15 @@ Kirgandan keyin pastda doimiy tugmalar chiqadi:
 - 🌤 Ob-havo · 📋 Vazifalar
 - 📝 Yozuvlar · 📊 Hisobot
 - 🔑 Parol qo'shish · 🗂 Ma'lumotlarim
-- ❓ Yordam
+- 🎂 Tug'ilgan kunlar · 🧾 Muddatlar
+- 💱 Valyuta kursi · ❓ Yordam
 
 «❓ Yordam» bosilganda neon uslubidagi rasm va chiroyli sarlavhali matn, so'ng to'liq
 yo'riqnoma yuboriladi.
 
 Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
-«yozuvlar», «hisobot», «parollar», «ma'lumotlarim», «yordam»).
+«yozuvlar», «hisobot», «parollar», «ma'lumotlarim», «tug'ilgan kunlar», «muddatlar»,
+«valyuta kursi», «yordam»).
 
 ## 📋 Vazifalar (inline tugmalar)
 
@@ -46,9 +49,14 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - Sonlar, vaqtlar va miqdorlar har doim **raqam bilan** yoziladi: «soat to'qqizda» →
   «soat 09:00 da», «uchta vazifa» → «3 ta vazifa», «birinchi» → «1-chi». Bu AI javoblari,
   «Tushundim» matni, vazifa/yozuv/eslatma matnlarida qo'llanadi.
+- 🎵 **Qo'shiqni aniqlash:** audio fayl yoki qo'shiq parchasi bo'lgan ovozli xabar yuborilsa,
+  bot uni Shazam orqali aniqlaydi va qo'shiq nomi, artisti, albomi, yili va janrini yozadi.
+  Ovozli xabarda «qo'shiqni top», «bu qaysi qo'shiq?», «musiqa qanday?» deb aytsangiz ham
+  aniqlanadi. Matn topilmasa (masalan, nutq o'rniga musiqa bo'lsa) bot avval qo'shiqni
+  aniqlashga urinadi. Batafsil: «🎵 Qo'shiqni aniqlash» bo'limi.
 - Vazifa/yozuv/eslatma kiritish rejimlarida ham ovozli javob beraverasiz (masalan,
   «➕ Vazifa qo'shish» bosilgandan keyin ovozda aytasiz). Xavfsizlik uchun parol, seyf
-  qiymati va admin paroli faqat matn ko'rinishida kiritiladi.
+  qiymati, admin paroli va parol generatori faqat matn ko'rinishida ishlaydi.
 - Nutqni aniqlash: `OPENAI_API_KEY` bo'lsa Whisper ishlatiladi (Groq'da standart
   `whisper-large-v3`, OpenAI'da `whisper-1`), `STT_LANGUAGE=uz` va `STT_PROMPT` bilan
   o'zbekcha buyruqlar ancha yaxshi taniladi; u bo'lmasa `QWEN_API_KEY` orqali Qwen ASR
@@ -69,6 +77,86 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   `bot-data.json`da) **AES-256-GCM** bilan shifrlangan holda saqlanadi (`VAULT_KEY`
   kaliti bilan) — repo albatta **xususiy** bo'lishi kerak. `VAULT_KEY` yo'qolsa,
   eski parollarni ochib bo'lmaydi.
+- Inline menyuda **💪 Parollar kuchi** tugmasi ham bor.
+- **`/parolgen [uzunlik]`** — kriptografik jihatdan xavfsiz tasodifiy parol yaratadi
+  (`crypto.randomInt`). Uzunlik 8–128 belgi (standart 16), kamida bitta kichik harf,
+  katta harf, raqam va belgi kafolatlanadi; chalkash `l`, `I`, `O`, `0`, `1` belgilar
+  ishlatilmaydi. Parol faqat shu xabarda ko'rsatiladi, jurnalga yozilmaydi va seyfga
+  avtomatik saqlanmaydi. Masalan: `/parolgen 20`.
+- **`/parolsifati`** (taxallus `/parolkuchi`) — seyfdagi parollarning kuchi hisoboti:
+  har bir parol nomi, kuch darajasi (`Juda zaif`, `Zaif`, `O'rta`, `Kuchli`,
+  `Juda kuchli`) va taxminiy entropiya (bit) ko'rsatiladi, zaiflar soni va tavsiya
+  chiqadi. **Parollarning o'zi hisobotda ko'rsatilmaydi.** `VAULT_KEY` bo'lmasa yoki
+  parol ochilmasa «Ochib bo'lmadi» deb belgilanadi. Ikkala buyruq ham faqat tizimga
+  kirgan hisoblar uchun ishlaydi.
+
+## 🎂 Tug'ilgan kunlar
+
+- `/tugilgan Ism 25.12` — tug'ilgan kun qo'shadi. Sana formatlari: `25.12`, `25.12.1995`,
+  `1995-12-25`, `25-12-1995`, `25 dekabr 1995` (yil ixtiyoriy). Ism yozilmasa `Do'stim`
+  ishlatiladi. Yil berilsa, tabrikda yosh ham hisoblanadi.
+- `/tugilgan` (argumentlarsiz), `/tugilganlar` yoki «🎂 Tug'ilgan kunlar» — ro'yxat:
+  necha kun qolgani bilan; har birida 🗑 o'chirish tugmasi bor (ro'yxat 30 tagacha
+  ko'rsatiladi, jami 100 tagacha saqlanadi). Sana bo'yicha saralanadi.
+- `/tugilgan_ochir N` — ro'yxatdagi N-raqamli tug'ilgan kunni o'chirish.
+- **Eslatmalar:** tug'ilgan kundan **3 kun oldin** va **o'sha kuni** (Toshkent vaqti,
+  faqat uyg'oq vaqtda 06:00–23:00) eslatma yuboriladi. Har bir tug'ilgan kun uchun
+  har yili bir marta (`last3`/`lastDay` yil belgisi bilan). Eslatmada tayyor tabrik
+  matni (nomi bo'yicha) va yil bo'lsa yosh ko'rsatiladi. 29-fevral kabisa bo'lmagan
+  yilda 28-fevral sifatida nishonlanadi.
+- Eslatma qaysi hisobda qo'shilgan bo'lsa, **o'sha chatga** yuboriladi (umumiy ro'yxat
+  barcha egasi hisoblarida ko'rinadi). Matn yoki «tug'ilgan kunlar» orqali ham ochiladi.
+
+## 🧾 Muddat kuzatuvi
+
+- `/muddat Nomi YYYY-MM-DD` — pasport, ID karta, internet yoki oylik to'lov kabi
+  muddatni qo'shadi. Sana formatlari: `2027-05-01`, `01.05.2027`, `1 may 2027`.
+- Standart eslatma kunlari: **30, 7, 3, 1 va 0** (muddat tugashidan oldin va o'sha
+  kuni). Boshqa kunni xohlasangiz: `/muddat Internet 2027-01-15 5 kun oldin`
+  (shu kun va o'sha kuni eslatiladi). Nomi va sana majburiy.
+- `/muddatlar` yoki «🧾 Muddatlar» — muddatlar ro'yxati (sana bo'yicha saralangan,
+  15 tagacha ko'rsatiladi, jami 100 tagacha): qolgan kunlar, holat («ertaga tugaydi»,
+  «bugun oxirgi kun», «muddati o'tgan»), eslatma kunlari va 🗑 o'chirish tugmasi.
+- `/muddat_ochir N` — ro'yxatdagi N-raqamli muddatni o'chirish.
+- Eslatmalar faqat uyg'oq vaqtda (06:00–23:00) yuboriladi; har bir `sana:qolgan_kun`
+  juftligi uchun bir marta (`notified`), yuborilmasa keyingi urinishda qayta
+  tekshiriladi. Eslatma qaysi hisobda qo'shilgan bo'lsa, o'sha chatga boradi.
+- O'tib ketgan muddatlar uchun eslatma yuborilmaydi (ro'yxatda «muddati o'tgan» deb
+  ko'rinadi). Matnda «muddatlar» yozib ham ochish mumkin.
+
+## 💱 Valyuta kursi (USD/UZS)
+
+- `/kurs` — AQSh dollari kursi so'mda (manba: Markaziy bank `cbu.uz`, zaxira:
+  `open.er-api.com`; 30 daqiqa kesh). Sana va manba ko'rsatiladi.
+- `/kurs 100$` (yoki `$100`, `100 usd`, `100 dollar`) — dollar summasini so'mga
+  aylantiradi. Masalan: `100 USD = 1 206 488 so'm`.
+- `/kurs 500000 so'm` (yoki `500 000 so'm`, `500000 UZS`) — so'mni dollarga aylantiradi.
+  Kasr sonlar: `1,5$`, `12,5$` (vergul yoki nuqta).
+- «💱 Valyuta kursi» tugmasi yoki matnda «valyuta kursi»/«kurs» ham ishlaydi.
+- Agar kurs mavjud bo'lsa, **ertalabki xabarda (06:30)** va **kunlik hisobotda (23:00)**
+  «💱 USD/UZS: 1$ = ... so'm · sana» qatori avtomatik qo'shiladi. Kurs olinmasa qator
+  tushirib qoldiriladi (xabar baribir yuboriladi).
+- Kurs faqat ma'lumot uchun; hisob-kitob natijasi 2 xonagacha yaxlitlanadi.
+
+## 🎵 Qo'shiqni aniqlash
+
+- `package.json` dagi `shazamio-core` (imzo yaratish va Shazam so'rovi) va
+  `ogg-opus-decoder` (Telegram ovozli xabarlaridagi OGG/Opus audio) asosida ishlaydi.
+- **Audio fayl** (`audio` xabari) yuborilsa — istisnosiz aniqlashga urinadi.
+- **Ovozli xabar** yoki video-xabar: avval nutq matnga o'giriladi. Matnda «qo'shiqni
+  top», «bu qaysi qo'shiq?», «musiqa qanday?», «qaysi qo'shiq bu», «shazam» kabi
+  so'rov bo'lsa yoki nutq umuman aniqlanmasa (musiqa parchasi bo'lsa), audio Shazam
+  orqali tekshiriladi. Ovozli xabar izohida (caption) shunday so'rov bo'lsa ham.
+- OGG/Opus audio mahalliy ravishda mono 16-bit WAV ga dekodlanadi; boshqa formatlar
+  to'g'ridan-to'g'ri yuboriladi. Shazam imzolari orasidan eng yaxshi 3 tasi (o'rtasi,
+  birinchisi, oxirgisi) ketma-ket tekshiriladi; barcha wasm imzolari xotiradan
+  bo'shatiladi.
+- Natija: qo'shiq nomi, artist, albom, yil, janr. Moslik topilmasa 5–10 soniyalik
+  tiniqroq parcha yuborish tavsiya etiladi; tarmoq xatosida qayta urinish taklif etiladi.
+  Bot qulab tushmaydi (xato ushlanadi va redakt qilinadi).
+- Audio fayl saqlanmaydi; faqat aniqlash uchun Shazam xizmatiga yuboriladi.
+  **Parol/seyf/admin rejimlarida** ovozli xabar va audio qabul qilinmaydi — bu
+  bosqichlarda ma'lumot faqat matn ko'rinishida kiritiladi.
 
 ## 🗂 Shaxsiy ma'lumotlar
 
@@ -124,9 +212,9 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 | --- | --- |
 | **Har 20 soniyada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). Yuborishda xatolik bo'lsa, keyingi urinishda qayta yuboriladi. |
 | **06:00** | 🌅 Uyg'onish: tashqi ping botni uyg'otadi, self-ping qayta ishga tushadi. |
-| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar, **kechagi suhbatlaringiz** va **kechagi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. Ertalab 06:00–12:00 orasida birinchi «salom» yozilsa (digest hali yuborilmagan bo'lsa), bot kechagi va'dalaringiz/kelishuvlaringiz va bugungi vazifalaringizni alohida eslatadi. |
+| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, USD/UZS kursi (bo'lsa), bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar, **kechagi suhbatlaringiz** va **kechagi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. Ertalab 06:00–12:00 orasida birinchi «salom» yozilsa (digest hali yuborilmagan bo'lsa), bot kechagi va'dalaringiz/kelishuvlaringiz va bugungi vazifalaringizni alohida eslatadi. |
 | **09:00** | 🛡 Xavfsizlik va barqarorlik hisoboti (faqat egasi hisoblariga): uptime, xotira, holat saqlash, shifrlash, userbot sinxroni va 24 soatdagi voqealar. Kechikish oynasi: 09:00–11:00. |
-| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar, **bugungi suhbatlaringiz** va **bugungi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
+| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, USD/UZS kursi (bo'lsa), vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar, **bugungi suhbatlaringiz** va **bugungi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
 | **23:00–06:00** | 😴 Uyqu rejimi: self-ping to'xtaydi, bot va Render uxlaydi. Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi (eslatma yuborilgach uxlaydi). |
 
 Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
@@ -314,7 +402,7 @@ kuzatuv o'chirilgan.
 
 - Foydalanuvchi parol bilan kirganda avtomatik obunachi bo'ladi va bot uning chat ID'sini
   Render env'dagi `DIGEST_CHAT_IDS` ga o'zi yozib qo'yadi (qayta deploy/restartdan keyin ham saqlanadi).
-- Vazifalar, yozuvlar, eslatmalar, parollar seyfi, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
+- Vazifalar, yozuvlar, eslatmalar, tug'ilgan kunlar, muddatlar, parollar seyfi, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
   orqali GitHub'dagi xususiy repo'ga saqlanadi va bot ishga tushganda o'sha yerdan tiklanadi.
   Tokenlar berilmasa, ma'lumotlar faqat lokal `bot-data.json` faylida saqlanadi.
 
@@ -371,7 +459,11 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Jadval: `/bugun`, `/ertaga`
 - Ob-havo: `/weather [shahar]`
 - Vazifalar: `/todo [matn]`, `/done N`, `/del N` (tugmalar bilan ham boshqariladi)
-- Parollar: `/parollar` (seyf menyusi; qo'shish tugmalar orqali)
+- Parollar: `/parollar` (seyf menyusi; qo'shish tugmalar orqali), `/parolgen [8–128]` (kuchli tasodifiy parol), `/parolsifati` yoki `/parolkuchi` (seyf parollari kuchi hisoboti)
+- Tug'ilgan kunlar: `/tugilgan [Ism sana]`, `/tugilganlar`, `/tugilgan_ochir N`
+- Muddatlar: `/muddat [Nomi sana]` (ixtiyoriy `... N kun oldin`), `/muddatlar`, `/muddat_ochir N`
+- Valyuta: `/kurs`, `/kurs 100$`, `/kurs 500000 so'm`
+- Qo'shiq: audio fayl yuboring yoki ovozli xabarda «qo'shiqni top» deng (yoki ovozli xabarda «qo'shiqni top» deb izoh yozing)
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
 - Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
 - Eslatmalar: `/reminder [matn]`, `/reminders` (takrorlanuvchi eslatmalar uchun «har kuni / har hafta / har N kunda / har oyning N-sanasida»)
