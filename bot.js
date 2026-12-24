@@ -192,6 +192,28 @@ const REMINDER_CATCHUP_MINUTES = Math.max(
   Math.min(240, Number(process.env.REMINDER_CATCHUP_MINUTES || 60) || 60),
 ); // Eslatma o'tkazib yuborilsa shu daqiqagacha kechikib yuboriladi
 const WEATHER_CITY = (process.env.WEATHER_CITY || 'Toshkent').trim() || 'Toshkent';
+// Xavfsizlik/barqarorlik hisoboti (09:00, faqat egaga) va Telegram avto-qoida vaqti (10:00).
+const SECURITY_REPORT_TIME = (process.env.SECURITY_REPORT_TIME || '09:00').trim();
+const SECURITY_REPORT_CATCHUP_MINUTES = Math.max(
+  0,
+  Math.min(240, Number(process.env.SECURITY_REPORT_CATCHUP_MINUTES || 120) || 120),
+);
+const TG_AUTO_RULE_TIME = (process.env.TELEGRAM_AUTO_RULE_TIME || '10:00').trim();
+const TG_AUTO_RULE_CATCHUP_MINUTES = Math.max(
+  0,
+  Math.min(240, Number(process.env.TELEGRAM_AUTO_RULE_CATCHUP_MINUTES || 180) || 180),
+);
+const TG_WATCH_SYNC_INTERVAL_MS =
+  Math.max(30, Number(process.env.TELEGRAM_WATCH_SYNC_SEC || 120) || 120) * 1000;
+const TG_AUTO_RULE_MAX = 10; // bir foydalanuvchida saqlanadigan avto-qoidalar chegarasi
+const TG_WATCH_MAX_RULES = 20; // kuzatuv qoidalari chegarasi
+const TG_RULE_MAX_ATTEMPTS = 3; // avto-qoida bir kunda necha marta urinadi (xatolik bo'lsa)
+const TG_RULE_RETRY_MS = 5 * 60 * 1000; // urinishlar orasidagi tanaffus
+const TG_AUTO_SENT_HISTORY = 300; // qayta yubormaslik uchun eslab qolinadigan media ID'lari
+const TG_WATCH_SEEN_LIMIT = 300; // har bir kuzatuv qoidasi uchun eslab qolinadigan xabarlar
+const TG_WATCH_MAX_AGE_MS = 24 * 60 * 60 * 1000; // kuzatuv faqat shu yoshdan yangi xabarlarni ko'radi
+const TG_WATCH_MAX_PER_SCAN = 5; // bitta qoida uchun bitta sinxronda ko'pi bilan shuncha xabar
+const TG_WATCH_MAX_ALERTS = 10; // bitta sinxronda jami ogohlantirish chegarasi
 const WEATHER_ENABLED = !['0', 'false', 'off', 'no'].includes(
   String(process.env.WEATHER_ENABLED ?? '1').trim().toLowerCase(),
 );
@@ -226,6 +248,10 @@ const MORNING_HM = parseHm(MORNING_TIME, [6, 30]);
 const REPORT_HM = parseHm(FULL_REPORT_TIME, [23, 0]);
 const MORNING_LABEL = fmtHm(MORNING_HM);
 const REPORT_LABEL = fmtHm(REPORT_HM);
+const SECURITY_REPORT_HM = parseHm(SECURITY_REPORT_TIME, [9, 0]);
+const SECURITY_REPORT_LABEL = fmtHm(SECURITY_REPORT_HM);
+const TG_AUTO_RULE_HM = parseHm(TG_AUTO_RULE_TIME, [10, 0]);
+const TG_AUTO_RULE_LABEL = fmtHm(TG_AUTO_RULE_HM);
 
 // Uyqu rejimi (Toshkent vaqti): tunda bot uxlaydi va Render uxlab qoladi.
 // Tunda rejalashtirilgan eslatma bo'lsa, u yetib borishi uchun bot uyg'oq qoladi.
@@ -279,8 +305,29 @@ const loginGuard = {};
 // Ertalabki birinchi «salom» javobi qaysi kuni yuborilgani: { [key]: 'YYYY-MM-DD' }
 const morningGreet = {};
 // Rejalashtirilgan xabarlar oxirgi marta qaysi kuni yuborilgani:
-// { morning: 'YYYY-MM-DD', report: 'YYYY-MM-DD' }
+// { morning: 'YYYY-MM-DD', report: 'YYYY-MM-DD', security: 'YYYY-MM-DD' }
 const scheduledLast = {};
+// Xavfsizlik/barqarorlik monitoringi: holat hisoblagichlari (holat faylida saqlanadi)
+const monitorState = {
+  starts: 0,
+  lastStartAt: null,
+  totalErrors: 0,
+  lastErrorAt: null,
+  lastErrorKind: '',
+  lastSaveOkAt: null,
+  lastSaveFailAt: null,
+  saveFailCount: 0,
+  lastSyncOkAt: null,
+  lastSyncFailAt: null,
+  syncFailCount: 0,
+  lastSyncError: '',
+};
+// Xavfsizlik voqealari: { [id]: { ts, type, severity, chatId, detail } } (oxirgi 200 ta)
+const secEvents = {};
+// Telegram avto-qoidalari (faqat o'z akkauntlari orasida): { [chatId]: [rule] }
+const tgAutoRules = {};
+// Telegram kuzatuv qoidalari: { [chatId]: [rule] }
+const tgWatchRules = {};
 
 // Avtomatik sinxronlash uchun muhit o'zgaruvchilari:
 //   RENDER_API_KEY + RENDER_SERVICE_ID -> obunachilarni Render env'iga yozadi
@@ -365,6 +412,10 @@ function collectState() {
     tgLog,
     loginGuard,
     morningGreet,
+    monitor: { ...monitorState },
+    secEvents,
+    tgAutoRules,
+    tgWatchRules,
   };
   if (authSettings.passwordHash) state.authSettings = { ...authSettings };
   return state;
@@ -382,11 +433,23 @@ function applyState(raw) {
     ['tgLog', tgLog],
     ['loginGuard', loginGuard],
     ['morningGreet', morningGreet],
+    ['secEvents', secEvents],
+    ['tgAutoRules', tgAutoRules],
+    ['tgWatchRules', tgWatchRules],
   ]) {
     const saved = raw && raw[name];
     if (saved && typeof saved === 'object') {
       for (const [chatId, value] of Object.entries(saved)) {
         if (value && typeof value === 'object') store[chatId] = value;
+      }
+    }
+  }
+  // Monitoring hisoblagichlari — faqat oddiy (obyekt emas) qiymatlar
+  const savedMonitor = raw && raw.monitor;
+  if (savedMonitor && typeof savedMonitor === 'object' && !Array.isArray(savedMonitor)) {
+    for (const [key, value] of Object.entries(savedMonitor)) {
+      if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) {
+        monitorState[key] = value;
       }
     }
   }
@@ -570,13 +633,17 @@ async function putRemoteState(attempt = 1) {
       return putRemoteState(attempt + 1);
     }
     if (!res.ok) {
-      console.error('Masofaviy holatni saqlash xatosi:', res.status, (await res.text()).slice(0, 200));
+      const body = (await res.text()).slice(0, 200);
+      console.error('Masofaviy holatni saqlash xatosi:', res.status, body);
+      recordStateSaveFailure('state_save', `HTTP ${res.status} ${body}`);
       return;
     }
     const json = await res.json();
     remoteStateSha = json?.content?.sha || remoteStateSha;
+    recordStateSaveSuccess();
   } catch (err) {
     console.error('Masofaviy holatni saqlash xatosi:', err.message);
+    recordStateSaveFailure('state_save', err);
   }
 }
 
@@ -620,8 +687,10 @@ function saveState() {
         JSON.stringify(serializeStateForStorage(collectState()), null, 2),
         'utf8',
       );
+      recordStateSaveSuccess();
     } catch (err) {
       console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
+      recordStateSaveFailure('local_save', err);
     }
     saveRemoteState();
   }, 800);
@@ -635,8 +704,10 @@ export async function saveStateNow() {
       JSON.stringify(serializeStateForStorage(collectState()), null, 2),
       'utf8',
     );
+    recordStateSaveSuccess();
   } catch (err) {
     console.error('Ma\'lumotlarni saqlash xatosi:', err.message);
+    recordStateSaveFailure('local_save', err);
   }
   await saveRemoteState();
 }
@@ -653,6 +724,10 @@ export const store = {
   tgLog,
   loginGuard,
   morningGreet,
+  monitorState,
+  secEvents,
+  tgAutoRules,
+  tgWatchRules,
 };
 
 // Obunachilar ro'yxatini Render env'iga avtomatik yozish (qayta ishga tushganda yo'qolmasligi uchun)
@@ -729,6 +804,7 @@ function getUser(chatId) {
       waitingForReminder: false,
       waitingForReminderTime: false,
       pendingReminder: null,
+      pendingReminderRecurrence: null,
       waitingForCalc: false,
       waitingForTranslate: false,
       waitingForTranslateLang: false,
@@ -804,6 +880,15 @@ export function registerFailedLogin(chatId, nowMs = Date.now()) {
     );
     g.lockedUntil = nowMs + lockMs;
     g.fails = 0;
+    addMonitorEvent('login_lock', {
+      severity: 'high',
+      chatId: id,
+      detail: `chat=${id} · ${g.lockCount}-bloklash · ${Math.max(1, Math.round(lockMs / 60000))} daqiqaga bloklandi`,
+      alert: true,
+      alertTitle: 'Kirish vaqtincha bloklandi (brute-force himoyasi)',
+      alertKey: `login_lock:${id}`,
+      throttleMs: 5 * 60 * 1000,
+    });
   }
   saveState();
   return getLoginLock(id, nowMs);
@@ -1030,6 +1115,7 @@ function resetWaitingStates(user) {
   user.waitingForReminder = false;
   user.waitingForReminderTime = false;
   user.pendingReminder = null;
+  user.pendingReminderRecurrence = null;
   user.waitingForCalc = false;
   user.waitingForTranslate = false;
   user.waitingForTranslateLang = false;
@@ -1296,6 +1382,304 @@ async function editOrSendCallback(chatId, query, view) {
     }
   }
   return sendMessage(chatId, view.text, hasKeyboard ? { reply_markup: { inline_keyboard: view.keyboard } } : {});
+}
+
+// ---------------------------------------------------------------------------
+// Monitoring: xavfsizlik/barqarorlik voqealari, darhol ogohlantirish va hisobot
+// ---------------------------------------------------------------------------
+const MONITOR_EVENT_LIMIT = 200;
+const MONITOR_EVENT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MONITOR_ALERT_THROTTLE_MS = 10 * 60 * 1000;
+const MONITOR_ALERT_MAX_KEYS = 100;
+const monitorAlertLast = new Map();
+const monitorErrorEventLast = new Map();
+let monitorEventSeq = 0;
+
+const MONITOR_EVENT_LABELS = {
+  login_lock: { icon: '🔒', label: 'Kirish bloklandi (brute-force)' },
+  admin_denied: { icon: '⛔', label: 'Begona hisob admin panelga urindi' },
+  admin_bad_password: { icon: '❌', label: "Admin: joriy parol noto'g'ri" },
+  tg_denied: { icon: '⛔', label: 'Begona hisob media avtomatikasiga urindi' },
+  rule_denied: { icon: '⛔', label: 'Begona hisob avto-qoida/kuzatuvga urindi' },
+  error: { icon: '⚠️', label: 'Xatolik' },
+  restart: { icon: '🔄', label: 'Bot qayta ishga tushdi' },
+  tg_rule_run: { icon: '📤', label: 'Avto-qoida bajarildi' },
+  tg_rule_fail: { icon: '⚠️', label: 'Avto-qoida xatosi' },
+  watch_alert: { icon: '👀', label: 'Kuzatuv bildirishnomasi' },
+};
+
+function formatTashkentClock(isoOrMs) {
+  const ms = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs || '');
+  if (!Number.isFinite(ms)) return '—';
+  const p = tashkentParts(new Date(ms));
+  return `${p.date.slice(8, 10)}.${p.date.slice(5, 7)} ${p.time}`;
+}
+
+function monitorShortError(value) {
+  return redactSecrets(value instanceof Error ? value.message || String(value) : String(value ?? 'xatolik'))
+    .replace(/\s+/g, ' ')
+    .slice(0, 180);
+}
+
+function pruneMonitorEvents(nowMs = Date.now()) {
+  const entries = Object.entries(secEvents)
+    .filter(([, e]) => e && typeof e === 'object')
+    .sort((a, b) => Number(a[1].ts || 0) - Number(b[1].ts || 0));
+  const remove = new Set();
+  for (const [id, e] of entries) {
+    if (nowMs - Number(e.ts || 0) > MONITOR_EVENT_MAX_AGE_MS) remove.add(id);
+  }
+  const kept = entries.filter(([id]) => !remove.has(id));
+  while (kept.length > MONITOR_EVENT_LIMIT) {
+    const [id] = kept.shift();
+    remove.add(id);
+  }
+  for (const id of remove) delete secEvents[id];
+}
+
+async function sendMonitorAlert({
+  title = 'Xavfsizlik hodisasi',
+  detail = '',
+  severity = 'high',
+  key = '',
+  throttleMs = MONITOR_ALERT_THROTTLE_MS,
+} = {}) {
+  if (!bot) return false;
+  const recipients = [...ownerChatIdSet()];
+  if (!recipients.length) return false;
+  const now = Date.now();
+  const throttleKey = String(key || `${title}:${detail}`).slice(0, 160);
+  const last = monitorAlertLast.get(throttleKey) || 0;
+  if (now - last < throttleMs) return false;
+  monitorAlertLast.set(throttleKey, now);
+  if (monitorAlertLast.size > MONITOR_ALERT_MAX_KEYS) {
+    const oldestKey = monitorAlertLast.keys().next().value;
+    if (oldestKey !== undefined) monitorAlertLast.delete(oldestKey);
+  }
+  const icon = severity === 'high' ? '🚨' : '⚠️';
+  const text =
+    `${icon} <b>XAVFSIZLIK OGOHLANTIRISHI</b>\n\n<b>${escapeHtml(String(title).slice(0, 140))}</b>` +
+    (detail ? `\n<blockquote>${escapeHtml(redactSecrets(String(detail)).slice(0, 500))}</blockquote>` : '') +
+    `\n🕐 ${escapeHtml(formatTashkentClock(now))}`;
+  for (const chatId of recipients) {
+    try {
+      const sent = await sendMessage(chatId, text);
+      if (!sent) console.error(`Monitor ogohlantirishi yuborilmadi: chat=${chatId}`);
+    } catch (err) {
+      console.error('Monitor ogohlantirishi yuborish xatosi:', redactSecrets(err));
+    }
+  }
+  return true;
+}
+
+/** Voqeani qayd etadi; `alert: true` bo'lsa egasiga darhol ogohlantirish yuboradi. */
+function addMonitorEvent(
+  type,
+  { severity = 'info', chatId = '', detail = '', alert = false, alertTitle = '', alertKey = '', throttleMs } = {},
+) {
+  const now = Date.now();
+  const event = {
+    ts: now,
+    type: String(type || 'event').slice(0, 40),
+    severity: ['info', 'warn', 'high'].includes(severity) ? severity : 'info',
+    chatId: String(chatId || '').slice(0, 32),
+    detail: redactSecrets(String(detail || '')).replace(/\s+/g, ' ').trim().slice(0, 240),
+  };
+  const id = `${now}-${(monitorEventSeq += 1)}`;
+  secEvents[id] = event;
+  pruneMonitorEvents(now);
+  if (alert) {
+    const meta = MONITOR_EVENT_LABELS[event.type] || { label: event.type };
+    sendMonitorAlert({
+      title: alertTitle || meta.label,
+      detail: event.detail,
+      severity: event.severity === 'high' ? 'high' : 'warn',
+      key: alertKey || `${event.type}:${event.chatId || 'global'}`,
+      throttleMs: throttleMs || MONITOR_ALERT_THROTTLE_MS,
+    }).catch(() => {});
+  }
+  return event;
+}
+
+export function recordSecurityEvent(type, opts = {}) {
+  return addMonitorEvent(type, opts);
+}
+
+/** Xatoni monitoringga yozadi (bir xil turdagi voqealar 1 daqiqada bir marta yoziladi). */
+export function recordMonitorError(kind, err, { alert = false, alertTitle = '', throttleMs } = {}) {
+  const now = Date.now();
+  const message = monitorShortError(err);
+  if (kind !== 'state_save' && kind !== 'local_save') monitorState.totalErrors = Number(monitorState.totalErrors || 0) + 1;
+  monitorState.lastErrorAt = new Date(now).toISOString();
+  monitorState.lastErrorKind = String(kind || 'error').slice(0, 60);
+  const last = monitorErrorEventLast.get(kind) || 0;
+  if (now - last >= 60 * 1000) {
+    monitorErrorEventLast.set(kind, now);
+    addMonitorEvent('error', {
+      severity: alert ? 'high' : 'warn',
+      detail: `${kind}: ${message}`,
+      alert,
+      alertTitle: alertTitle || `Xatolik: ${kind}`,
+      alertKey: `error:${kind}`,
+      throttleMs: throttleMs || 15 * 60 * 1000,
+    });
+  } else if (alert) {
+    sendMonitorAlert({
+      title: alertTitle || `Xatolik: ${kind}`,
+      detail: `${kind}: ${message}`,
+      key: `error:${kind}`,
+      throttleMs: throttleMs || 15 * 60 * 1000,
+    }).catch(() => {});
+  }
+  return message;
+}
+
+function recordOwnerDenied(chatId, area = 'admin') {
+  const type = area === 'admin' ? 'admin_denied' : area === 'media' ? 'tg_denied' : 'rule_denied';
+  addMonitorEvent(type, {
+    severity: 'high',
+    chatId,
+    detail: `owner bo'lmagan hisob: ${area}`,
+    alert: true,
+    alertTitle:
+      area === 'admin'
+        ? 'Begona hisob admin panelga urindi'
+        : 'Begona hisob egasining shaxsiy avtomatikasiga urindi',
+    alertKey: `${type}:${chatId}`,
+    throttleMs: 10 * 60 * 1000,
+  });
+  saveState();
+}
+
+function recordBotStart() {
+  const prev = monitorState.lastStartAt;
+  const now = Date.now();
+  monitorState.starts = Number(monitorState.starts || 0) + 1;
+  monitorState.lastStartAt = new Date(now).toISOString();
+  let detail = `Ishga tushirish #${monitorState.starts}`;
+  const prevMs = Date.parse(prev || '');
+  if (Number.isFinite(prevMs)) {
+    detail += ` · oldingi: ${formatTashkentClock(prevMs)}`;
+    if (monitorState.starts > 1 && now - prevMs < 3 * 60 * 1000) {
+      addMonitorEvent('restart', {
+        severity: 'high',
+        detail: `${detail} (qisqa vaqt ichida qayta ishga tushdi)`,
+        alert: true,
+        alertTitle: 'Bot qisqa vaqt ichida qayta ishga tushdi',
+        alertKey: 'restart_fast',
+        throttleMs: 30 * 60 * 1000,
+      });
+      return;
+    }
+  }
+  addMonitorEvent('restart', { severity: 'info', detail });
+}
+
+function recordStateSaveSuccess() {
+  monitorState.lastSaveOkAt = new Date().toISOString();
+}
+
+function recordStateSaveFailure(kind, err) {
+  const now = Date.now();
+  monitorState.lastSaveFailAt = new Date(now).toISOString();
+  monitorState.saveFailCount = Number(monitorState.saveFailCount || 0) + 1;
+  addMonitorEvent('error', {
+    severity: 'high',
+    detail: `${kind}: ${monitorShortError(err)}`,
+    alert: true,
+    alertTitle: "Holatni saqlash xatosi (ma'lumotlar saqlanmayotgan bo'lishi mumkin)",
+    alertKey: `error:${kind}`,
+    throttleMs: 30 * 60 * 1000,
+  });
+}
+
+function formatDurationUz(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h} soat ${m} daq`;
+  if (m > 0) return `${m} daq ${s} sek`;
+  return `${s} sek`;
+}
+
+/** Kunlik xavfsizlik/barqarorlik hisoboti (09:00 va /xavfsizlik uchun). */
+export function buildSecurityReport(nowInfo = sst.tashkentNow()) {
+  // nowInfo.iso — faqat sana (YYYY-MM-DD); 24 soat oralig'ini aniq hisoblash uchun
+  // haqiqiy joriy vaqt ishlatiladi (aks holda bugungi voqealar tushib qolardi).
+  const nowMs = Date.now();
+  const since = nowMs - 24 * 60 * 60 * 1000;
+  const events = Object.values(secEvents)
+    .filter((e) => e && typeof e === 'object' && Number(e.ts || 0) >= since && Number(e.ts || 0) <= nowMs + 60_000)
+    .sort((a, b) => Number(a.ts || 0) - Number(b.ts || 0));
+  const counts = new Map();
+  const latest = new Map();
+  for (const e of events) {
+    const type = String(e.type || 'event');
+    counts.set(type, (counts.get(type) || 0) + 1);
+    latest.set(type, e);
+  }
+  const mem = process.memoryUsage();
+  const rssMb = (mem.rss / 1024 / 1024).toFixed(1);
+  const heapMb = (mem.heapUsed / 1024 / 1024).toFixed(1);
+  const uptimeMs = Date.now() - healthStats.startedAt;
+  const starts = Number(monitorState.starts || 0);
+  const errors24 = events.filter((e) => e.type === 'error').length;
+  const saveFail24 = events.filter(
+    (e) => e.type === 'error' && /(?:state_save|local_save)/.test(String(e.detail || '')),
+  ).length;
+  const syncFail24 = events.filter(
+    (e) => e.type === 'error' && /userbot_sync/.test(String(e.detail || '')),
+  ).length;
+
+  const lines = [
+    '🛡 <b>XAVFSIZLIK VA BARQARORLIK HISOBOTI</b>',
+    `<i>${escapeHtml(sst.formatUzDate(nowInfo, true))} · ${String(nowInfo?.time || '')} (Toshkent)</i>`,
+    '',
+    `<blockquote>🤖 Holat: <b>ishlayapti ✅</b>\n` +
+      `⏱ Uptime: <b>${formatDurationUz(uptimeMs)}</b> · Jami ishga tushish: <b>${starts}</b>\n` +
+      `💾 Xotira: <b>${rssMb} MB</b> (heap ${heapMb} MB)\n` +
+      `☁️ Holat saqlash: ${saveFail24 > 0 ? '⚠️' : '✅'} oxirgi: ${escapeHtml(formatTashkentClock(monitorState.lastSaveOkAt))} · xato (24s): <b>${saveFail24}</b>\n` +
+      `🔐 Shifrlash: ${
+        STATE_CIPHER_KEY
+          ? '✅ AES-256-GCM (tgLog, chatLog)'
+          : "⚠️ o'chirilmagan (VAULT_KEY yo'q)"
+      }\n` +
+      `📱 Userbot: oxirgi sinxron: ${escapeHtml(formatTashkentClock(monitorState.lastSyncOkAt))} · xato (24s): <b>${syncFail24}</b></blockquote>`,
+    '',
+    `📋 <b>24 soatdagi voqealar (${events.length} ta)</b>`,
+  ];
+
+  if (!counts.size) {
+    lines.push("✅ <i>Xavfli yoki g'ayrioddiy voqealar qayd etilmadi.</i>");
+  } else {
+    const ordered = [...counts.entries()].sort((a, b) => {
+      const sa = latest.get(a[0])?.severity === 'high' ? 1 : 0;
+      const sb = latest.get(b[0])?.severity === 'high' ? 1 : 0;
+      return sb - sa || Number(latest.get(b[0])?.ts || 0) - Number(latest.get(a[0])?.ts || 0);
+    });
+    for (const [type, count] of ordered) {
+      const meta = MONITOR_EVENT_LABELS[type] || { icon: '•', label: type };
+      const lastEv = latest.get(type);
+      const when = formatTashkentClock(Number(lastEv?.ts || 0)).slice(6);
+      lines.push(`${meta.icon} <b>${escapeHtml(meta.label)}</b> — <b>${count} ta</b> · oxirgisi ${escapeHtml(when)}`);
+    }
+    const danger = events.filter((e) => e.severity === 'high').length;
+    if (danger > 0) {
+      lines.push('', `🚨 <i>Yuqori xavfli voqealar: ${danger} ta. Kerak bo'lsa /xavfsizlik bilan tekshiring.</i>`);
+    }
+  }
+  if (Number(monitorState.totalErrors || 0) > 0) {
+    lines.push(
+      '',
+      `<i>Jami qayd etilgan xatolar: ${Number(monitorState.totalErrors || 0)} · oxirgisi: ${escapeHtml(formatTashkentClock(monitorState.lastErrorAt))} (${escapeHtml(monitorState.lastErrorKind || '—')})</i>`,
+    );
+  }
+  lines.push(
+    '',
+    `⏰ <i>Keyingi avtomatik hisobot: har kuni ${SECURITY_REPORT_LABEL} da (faqat egasi hisoblariga).</i>`,
+  );
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -1874,6 +2258,11 @@ const VOICE_INTERPRET_PROMPT = [
     "(masalan, «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor»): " +
     "type=\"tgmedia\". corrected = shu buyruqning to'g'rilangan to'liq matni (sonlar raqamda, " +
     "«2-chi akkauntimga» kabi manzil aniq saqlansin). text = qisqa kalit so'z yoki \"\".",
+  "10. Agar «har kuni avtomatik yubor» yoki «har kuni soat 10:00 da» kabi takrorlash so'zlari bo'lsa, " +
+    "corrected ichida ularni albatta saqlang (type baribir tgmedia). «X haqida yangi xabar kelsa menga xabar ber» " +
+    "yoki «X yozsa menga xabar ber» kabi kuzatuv buyrug'i bo'lsa, corrected = shu gapning to'g'rilangan to'liq matni.",
+  "11. Takrorlanuvchi eslatmada «har dushanba», «har 2 kunda», «har oyning 1-sanasida», «har kuni» kabi " +
+    "takrorlash qismini text yoki corrected ichida saqlang; vaqtni time maydonida raqam bilan bering.",
 ].join('\n');
 
 export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
@@ -2869,10 +3258,31 @@ export async function syncPersonalTelegram(nowInfo = null, opts = {}) {
       }
     }
     const pruned = pruneTgLog(now);
+    const syncOk = errors.length < accounts || totalMessages > 0;
+    if (errors.length) {
+      monitorState.lastSyncFailAt = new Date().toISOString();
+      monitorState.syncFailCount = Number(monitorState.syncFailCount || 0) + 1;
+      monitorState.lastSyncError = redactSecrets(errors.slice(0, 3).join('; ')).slice(0, 180);
+      recordMonitorError('userbot_sync', monitorState.lastSyncError, {
+        alert: accounts === 0 || errors.length >= Math.max(1, accounts),
+        alertTitle: 'Userbot sinxronlash xatosi',
+        throttleMs: 30 * 60 * 1000,
+      });
+    } else {
+      monitorState.lastSyncOkAt = new Date().toISOString();
+      monitorState.lastSyncError = '';
+    }
     saveState();
     lastTgSyncAt = Date.now();
-    lastTgSyncOk = errors.length === 0 || totalMessages > 0 || pruned > 0;
-    return { ok: errors.length < accounts || totalMessages > 0, accounts, messages: totalMessages, errors };
+    lastTgSyncOk = syncOk || pruned > 0;
+    // Yangi sinxronlangan xabarlar bo'yicha kuzatuv qoidalarini tekshiramiz
+    try {
+      await runTelegramWatchersAfterSync();
+    } catch (err) {
+      recordMonitorError('telegram_watchers', err, { alert: false });
+      console.error('👀 Telegram kuzatuvi xatosi:', redactSecrets(err));
+    }
+    return { ok: syncOk, accounts, messages: totalMessages, errors };
   } finally {
     tgSyncBusy = false;
   }
@@ -2896,6 +3306,11 @@ const TG_AUTO_CHUNK = 10;
 const TG_AUTO_MAX_PENDING = 50;
 const tgAutoPending = new Map();
 let tgAutoBusy = false;
+// Avto-qoida yaratishni tasdiqlash (pending) va bajarish bandligi
+const TG_RULE_PENDING_TTL_MS = 10 * 60 * 1000;
+const TG_RULE_MAX_PENDING = 50;
+const tgAutoRulePending = new Map();
+let tgAutoRuleBusy = false;
 
 const TG_AUTO_SAVED_RE = /\b(?:saqlangan\s+xabar\w*|saved\s+messages?|saved\s+xabarlar\w*)\b/iu;
 const TG_AUTO_SEND_RE =
@@ -2909,6 +3324,7 @@ const TG_AUTO_STOPWORDS = new Set([
   'saved', 'messages', 'message', 'dan', 'da', 'ga', 'ni', 'ning', 'va', 'hamda',
   'iltimos', 'oxirgi', 'yangi', 'songgi', "so'nggi", 'eng', 'topib', 'top', 'toping', 'qidirib', 'qidir', 'izlab', 'izla', 'yubor',
   'yuboring', 'yubormoqchiman', "jo'nat", "jo'natib", 'forward', 'send', 'tashla',
+  'avtomatik', 'avto', 'ravishda', 'har', 'kuni', 'kun', 'doimiy',
   'tashlab', 'menga', 'uchun', 'bilan', 'ham', 'rasm', 'rasmlar', 'rasmlarni',
   'rasmlarini', 'rasmni', 'surat', 'suratlar', 'suratlarni', 'suratlarini', 'foto',
   'photo', 'photos', 'picture', 'pictures', 'image', 'images', 'video', 'videos',
@@ -3067,6 +3483,38 @@ export function parseTelegramAutomationAction(text) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Telegram avto-qoidalari: «Saqlangan xabarlardan PUBG ga oid yangi rasmlarni
+// 2-chi akkauntimga avtomatik yubor» — har kuni belgilangan vaqtda faqat YANGI
+// media yuboriladi (qayta yuborilmaydi) va natija egasiga hisobot qilinadi.
+// ---------------------------------------------------------------------------
+export const TG_AUTO_RULE_MARKER_RE =
+  /\b(?:avtomatik|avto|ravishda|har\s+kuni|har\s+kun|doimiy)\b/iu;
+
+/**
+ * Avtomatik media qoidasi buyrug'ini aniqlaydi. Oddiy media buyrug'idan farqli
+ * ravishda takrorlash belgisi («avtomatik», «har kuni», ...) bo'lishi shart.
+ */
+export function parseTelegramAutoRule(text) {
+  const src = normalizeUzbekText(text);
+  if (!src) return null;
+  if (!TG_AUTO_RULE_MARKER_RE.test(src)) return null;
+  // Vaqt iborasini oldin ajratamiz — u kalit so'zga qo'shilib ketmasligi uchun
+  const timeInfo = extractReminderTime(src);
+  const action = parseTelegramAutomationAction(timeInfo.text || src);
+  if (!action) return null;
+  const explicitTime = timeInfo.time || null;
+  return {
+    type: 'tgmedia_rule',
+    keyword: action.keyword,
+    mediaType: action.mediaType,
+    limit: action.limit,
+    target: action.target,
+    time: explicitTime || TG_AUTO_RULE_LABEL,
+    explicitTime: Boolean(explicitTime),
+  };
+}
+
 /** Kalit so'zning barcha so'zlari matnda bor-yo'qligini tinish belgilaridan qat'i nazar tekshiradi. */
 export function tgAutoMatchKeyword(text, keyword) {
   const norm = (v) =>
@@ -3095,11 +3543,13 @@ export async function searchSavedMediaWithClient(client, opts = {}) {
   );
   const type = opts.mediaType === 'video' ? 'video' : 'photo';
   const keyword = String(opts.keyword || '').trim().slice(0, 60);
+  const excludeIds = new Set(Array.from(opts.excludeIds || [], (id) => String(id)));
   const iterOpts = { limit: scanLimit };
   if (keyword) iterOpts.search = keyword;
   const items = [];
   for await (const m of client.iterMessages('me', iterOpts)) {
     if (!m || m.action) continue;
+    if (excludeIds.size && excludeIds.has(String(m.id))) continue;
     if (type === 'photo' && !m.photo) continue;
     if (type === 'video' && !m.video) continue;
     const caption = String(m.text ?? m.message ?? '').replace(/\s+/g, ' ').trim();
@@ -3261,15 +3711,27 @@ export async function forwardSavedMessagesWithClient(client, target, ids, opts =
   const peer = target?.username
     ? String(target.username).replace(/^@/, '')
     : String(target?.id || '');
-  if (!peer) return { ok: false, sent: 0, failed: list.length, errors: ['Manzil akkaunt aniqlanmadi.'] };
-  if (!list.length) return { ok: false, sent: 0, failed: 0, errors: ["Yuborish uchun media yo'q."] };
+  if (!peer) {
+    return {
+      ok: false,
+      sent: 0,
+      failed: list.length,
+      sentIds: [],
+      errors: ['Manzil akkaunt aniqlanmadi.'],
+    };
+  }
+  if (!list.length) {
+    return { ok: false, sent: 0, failed: 0, sentIds: [], errors: ['Yuborish uchun media yo\'q.'] };
+  }
   let sent = 0;
+  const sentIds = [];
   const errors = [];
   for (let i = 0; i < list.length; i += chunkSize) {
     const chunk = list.slice(i, i + chunkSize);
     try {
       await client.forwardMessages(peer, { messages: chunk, fromPeer: 'me' });
       sent += chunk.length;
+      sentIds.push(...chunk);
     } catch (err) {
       errors.push(`guruh: ${String(err?.message || err).slice(0, 140)}`);
       // Bitta xato butun guruhni to'xtatmasligi uchun yakka-yakka urinamiz
@@ -3277,6 +3739,7 @@ export async function forwardSavedMessagesWithClient(client, target, ids, opts =
         try {
           await client.forwardMessages(peer, { messages: [id], fromPeer: 'me' });
           sent += 1;
+          sentIds.push(id);
         } catch (err2) {
           errors.push(`media ${id}: ${String(err2?.message || err2).slice(0, 140)}`);
         }
@@ -3284,7 +3747,7 @@ export async function forwardSavedMessagesWithClient(client, target, ids, opts =
     }
   }
   const failed = list.length - sent;
-  return { ok: failed === 0 && sent > 0, sent, failed, errors: errors.slice(0, 5) };
+  return { ok: failed === 0 && sent > 0, sent, failed, sentIds, errors: errors.slice(0, 5) };
 }
 
 /** Tasdiqlangan reja bo'yicha ulangan akkauntlar orqali media yuboradi. */
@@ -3330,6 +3793,8 @@ export async function planTelegramMediaAutomation(action, issuerChatId, accounts
       mediaType: action.mediaType,
       limit,
       scanLimit: opts.scanLimit || TG_AUTO_SCAN_LIMIT,
+      // Avto-qoida avval yuborgan media ID'larini qayta yubormaslik uchun chiqarib tashlaymiz
+      excludeIds: Array.isArray(opts.excludeIds) ? opts.excludeIds : [],
     });
   } catch (err) {
     return {
@@ -3426,6 +3891,7 @@ async function closeTelegramAutomationAccounts(accounts = []) {
 
 async function handleTelegramAutomation(chatId, action) {
   if (!isOwnerChat(chatId)) {
+    recordOwnerDenied(chatId, 'media');
     await sendMessage(chatId, "⛔ Bu amal faqat bot egasining hisoblari uchun.");
     return;
   }
@@ -3498,6 +3964,933 @@ async function handleTelegramAutomation(chatId, action) {
     await closeTelegramAutomationAccounts(accounts);
     tgAutoBusy = false;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Avto-qoidalarni saqlash, ko'rsatish va bajarish
+// ---------------------------------------------------------------------------
+let tgAutoRuleSeq = 0;
+
+function autoRuleTime(rule) {
+  return parseReminderTime(rule?.time) || TG_AUTO_RULE_LABEL;
+}
+
+function describeTgAutoTarget(target) {
+  if (!target || typeof target !== 'object') return '—';
+  if (target.kind === 'index') return `${Number(target.value) || '?'}-chi akkaunt`;
+  if (target.kind === 'username') {
+    return `@${String(target.value || '').replace(/^@/, '')}`;
+  }
+  if (target.kind === 'other') return 'boshqa akkaunt';
+  if (target.kind === 'self') return 'joriy akkaunt';
+  return '—';
+}
+
+export function validateTgAutoRulePending(pending, { chatId = '', nowMs = Date.now() } = {}) {
+  if (!pending || !pending.rule || pending.rule.type !== 'tgmedia_rule') {
+    return 'Bu amal eskirgan yoki allaqachon bajarilgan. Buyruqni qaytadan yuboring.';
+  }
+  if (String(pending.chatId) !== String(chatId)) {
+    return 'Bu amal boshqa suhbatga tegishli.';
+  }
+  if (nowMs - Number(pending.createdAt || 0) > TG_RULE_PENDING_TTL_MS) {
+    return 'Tasdiqlash muddati tugadi (10 daqiqa). Buyruqni qaytadan yuboring.';
+  }
+  return '';
+}
+
+export function pruneTgAutoRulePending(nowMs = Date.now()) {
+  for (const [token, p] of tgAutoRulePending) {
+    if (!p || nowMs - Number(p.createdAt || 0) > TG_RULE_PENDING_TTL_MS) {
+      tgAutoRulePending.delete(token);
+    }
+  }
+  while (tgAutoRulePending.size > TG_RULE_MAX_PENDING) {
+    const oldest = tgAutoRulePending.keys().next().value;
+    if (oldest === undefined) break;
+    tgAutoRulePending.delete(oldest);
+  }
+}
+
+/** Tasdiqlangan avto-qoidani saqlaydi. Faqat egasi hisoblari uchun. */
+export function saveTelegramAutoRule(chatId, parsed, { nowMs = Date.now() } = {}) {
+  if (!isOwnerChat(chatId)) {
+    return { ok: false, error: "Bu amal faqat bot egasi hisoblaridan foydalanadi." };
+  }
+  if (!parsed || parsed.type !== 'tgmedia_rule') {
+    return { ok: false, error: "Avto-qoida buyrug'i noto'g'ri." };
+  }
+  const target = parsed.target;
+  if (!target || !target.kind) {
+    return {
+      ok: false,
+      error: "Qaysi akkauntga yuborishni ham yozing: masalan, «2-chi akkauntimga» yoki @username.",
+    };
+  }
+  if (target.kind === 'self') {
+    return {
+      ok: false,
+      error:
+        "Manba — hozirgi akkauntning Saqlangan xabarlari. Boshqa akkauntni manzil qilib tanlang (masalan, «2-chi akkauntimga»).",
+    };
+  }
+  const key = dataKey(chatId);
+  if (!Array.isArray(tgAutoRules[key])) tgAutoRules[key] = [];
+  const list = tgAutoRules[key];
+  if (list.length >= TG_AUTO_RULE_MAX) {
+    return {
+      ok: false,
+      error: `Avto-qoidalar chegarasi: ${TG_AUTO_RULE_MAX} ta. Avval /avto orqali keraksizini o'chiring.`,
+    };
+  }
+  const at = Number(nowMs) || Date.now();
+  tgAutoRuleSeq += 1;
+  const ruleTime = parseReminderTime(parsed.time) || TG_AUTO_RULE_LABEL;
+  // Qoida belgilangan vaqtdan keyin yaratilsa, o'sha kuni darhol yubormaydi:
+  // birinchi ish ertangi kundan boshlanadi.
+  const createdAtParts = tashkentParts(new Date(at));
+  const createdAfterSchedule =
+    hmStringToMinutes(createdAtParts.time) >= hmStringToMinutes(ruleTime);
+  const rule = {
+    id: `${at}-${tgAutoRuleSeq}`,
+    chatId: String(chatId),
+    keyword: String(parsed.keyword || '').trim().slice(0, 60),
+    mediaType: parsed.mediaType === 'video' ? 'video' : 'photo',
+    limit: Math.max(1, Math.min(TG_AUTO_MAX_MEDIA, Number(parsed.limit) || TG_AUTO_MAX_MEDIA)),
+    target: { ...target },
+    time: ruleTime,
+    enabled: true,
+    createdAt: new Date(at).toISOString(),
+    lastRunDate: createdAfterSchedule ? createdAtParts.date : null,
+    sentIds: [],
+    attempts: 0,
+    lastAttemptDate: null,
+    lastAttemptAt: null,
+    lastError: '',
+  };
+  list.push(rule);
+  saveState();
+  return { ok: true, rule };
+}
+
+function getTelegramAutoRuleList(chatId) {
+  const key = dataKey(chatId);
+  if (!Array.isArray(tgAutoRules[key])) return [];
+  return tgAutoRules[key];
+}
+
+export function deleteTelegramAutoRule(chatId, index) {
+  if (!isOwnerChat(chatId)) return null;
+  const list = getTelegramAutoRuleList(chatId);
+  const i = Number(index) - 1;
+  if (!Number.isInteger(i) || i < 0 || i >= list.length) return null;
+  const [removed] = list.splice(i, 1);
+  saveState();
+  return removed || null;
+}
+
+export function setTelegramAutoRuleEnabled(chatId, index, enabled) {
+  if (!isOwnerChat(chatId)) return null;
+  const list = getTelegramAutoRuleList(chatId);
+  const i = Number(index) - 1;
+  if (!Number.isInteger(i) || i < 0 || i >= list.length) return null;
+  const rule = list[i];
+  if (!rule) return null;
+  const on = Boolean(enabled);
+  if (rule.enabled === on) return rule;
+  rule.enabled = on;
+  if (on) {
+    // Qayta yoqilganda o'sha kungi xatolik urinishlari hisobini tozalaymiz
+    rule.attempts = 0;
+    rule.lastAttemptDate = null;
+    rule.lastAttemptAt = null;
+    rule.lastError = '';
+  }
+  saveState();
+  return rule;
+}
+
+export function formatTelegramAutoRulePreview(rule, token) {
+  const time = autoRuleTime(rule);
+  const media = rule.mediaType === 'video' ? 'video' : 'rasm';
+  const lines = [
+    '🤖 <b>AVTOMATIK MEDIA QOIDASI</b>',
+    '',
+    `<blockquote>📦 Manba: shu hisobning Saqlangan xabarlari\n` +
+      `🔍 Kalit so'z: ${rule.keyword ? escapeHtml(rule.keyword) : `yo'q (barcha ${media}lar)`}\n` +
+      `🖼 Tur: ${media} · chegara: ${Number(rule.limit) || TG_AUTO_MAX_MEDIA} ta\n` +
+      `🎯 Manzil: ${escapeHtml(describeTgAutoTarget(rule.target))}\n` +
+      `🔁 Jadval: har kuni <b>${escapeHtml(time)}</b> da (Toshkent)</blockquote>`,
+    '',
+    '🆕 Faqat <b>yangi</b> media yuboriladi — avval yuborilganlari qayta yuborilmaydi.',
+    `📊 Natija har kuni <b>${escapeHtml(time)}</b> da shu chatga hisobot qilinadi.`,
+  ];
+  if (!rule.explicitTime) {
+    lines.push(`<i>Vaqt ko'rsatilmadi — sukut bo'yicha ${escapeHtml(TG_AUTO_RULE_LABEL)}.</i>`);
+  }
+  lines.push(
+    '',
+    "⚠️ <i>Tasdiqlagach qoida saqlanadi va keyingi kunlarda avtomatik ishlaydi. Faqat o'z ulangan akkauntlaringiz o'rtasida.</i>",
+  );
+  return {
+    text: lines.join('\n'),
+    keyboard: [
+      [{ text: '✅ Saqlash', callback_data: `avtorule:save:${token}` }],
+      [{ text: '❌ Bekor qilish', callback_data: `avtorule:cancel:${token}` }],
+    ],
+  };
+}
+
+export function autoRulesListView(chatId) {
+  const list = getTelegramAutoRuleList(chatId);
+  const lines = ['🤖 <b>AVTOMATIK MEDIA QOIDALARI</b>', ''];
+  if (!list.length) {
+    lines.push(
+      "<blockquote>▫️ Hozircha avto-qoidalar yo'q.\n\n" +
+        '➕ Yaratish uchun masalan:\n' +
+        "<code>Saqlangan xabarlardan PUBG ga oid yangi rasmlarni 2-chi akkauntimga avtomatik yubor</code>\n\n" +
+        "🕐 Sukut bo'yicha har kuni 10:00 da (Toshkent) bajariladi.</blockquote>",
+    );
+    return { text: lines.join('\n'), keyboard: [] };
+  }
+  lines.push(
+    `<i>Jami: ${list.length} ta · har kuni belgilangan vaqtda, faqat yangi media</i>`,
+    '',
+  );
+  const rows = [];
+  list.slice(0, TG_AUTO_RULE_MAX).forEach((r, i) => {
+    const media = r.mediaType === 'video' ? 'video' : 'rasm';
+    const off = r.enabled === false ? " · ⏸ o'chirilgan" : '';
+    const sentCount = Array.isArray(r.sentIds) ? r.sentIds.length : 0;
+    const lastRun = r.lastRunDate ? `oxirgi: ${r.lastRunDate}` : 'hali ishlamagan';
+    lines.push(
+      `<b>${i + 1}.</b> 🔁 har kuni ${escapeHtml(autoRuleTime(r))} · ${media}` +
+        `${r.keyword ? ` · 🔍 ${escapeHtml(r.keyword)}` : ''}${off}\n` +
+        `    🎯 ${escapeHtml(describeTgAutoTarget(r.target))} · yuborilgan: ${sentCount} ta · ${escapeHtml(lastRun)}` +
+        (r.lastError ? `\n    ⚠️ ${escapeHtml(shortText(r.lastError, 90))}` : ''),
+    );
+    rows.push([
+      {
+        text: r.enabled === false ? `▶️ ${i + 1} · Yoqish` : `⏸ ${i + 1} · Pauza`,
+        callback_data: `avtorule:toggle:${i + 1}`,
+      },
+      { text: `🗑 ${i + 1}`, callback_data: `avtorule:del:${i + 1}` },
+    ]);
+  });
+  lines.push(
+    '',
+    "Boshqarish: <code>/avto o'chir N</code> · <code>/avto on N</code> · <code>/avto off N</code>",
+  );
+  return { text: lines.join('\n'), keyboard: rows };
+}
+
+export function buildTelegramAutoRuleResultText(rule, result, { finalFailure = false } = {}) {
+  const media = result?.mediaType === 'video' ? 'video' : 'rasm';
+  const keyword = String(rule?.keyword || '').trim();
+  const time = autoRuleTime(rule);
+  const lines = [];
+  if (result?.status === 'sent') {
+    lines.push('🤖 <b>Avto-qoida bajarildi!</b>', '');
+    lines.push(
+      `<blockquote>📤 <b>${Number(result.sent) || 0} ta</b> ${media} yuborildi\n` +
+        `🎯 Manzil: ${escapeHtml(result.targetLabel || describeTgAutoTarget(rule?.target))}\n` +
+        `🔍 Kalit so'z: ${keyword ? escapeHtml(keyword) : "yo'q (barcha media)"}</blockquote>`,
+      '',
+      `Keyingi tekshiruv: ertaga <b>${escapeHtml(time)}</b> da. Boshqarish: /avto`,
+    );
+    return lines.join('\n');
+  }
+  if (result?.status === 'none') {
+    lines.push("🤖 <b>Avto-qoida: yangi media yo'q</b>", '');
+    lines.push(
+      `<blockquote>📭 Saqlangan xabarlarda yangi ${media} topilmadi` +
+        `${keyword ? ` («${escapeHtml(keyword)}» bo'yicha)` : ''}.\n` +
+        `🎯 Manzil: ${escapeHtml(result.targetLabel || describeTgAutoTarget(rule?.target))}\n` +
+        '♻️ Avval yuborilgan media qayta yuborilmaydi.</blockquote>',
+    );
+    return lines.join('\n');
+  }
+  const partial = result?.status === 'partial';
+  const head = partial
+    ? '⚠️ <b>Avto-qoida: qisman yuborildi</b>'
+    : finalFailure
+      ? "❌ <b>Avto-qoida bajarilmadi</b>"
+      : "⚠️ <b>Avto-qoida xatosi — qayta uriniladi</b>";
+  lines.push(head, '');
+  lines.push(
+    `<blockquote>📤 Yuborildi: <b>${Number(result?.sent) || 0} ta</b>` +
+      `${partial ? ` · yuborilmadi: ${Number(result?.failed) || 0} ta` : ''}\n` +
+      `🎯 Manzil: ${escapeHtml(result?.targetLabel || describeTgAutoTarget(rule?.target))}\n` +
+      `🔍 Kalit so'z: ${keyword ? escapeHtml(keyword) : "yo'q"}</blockquote>`,
+  );
+  const errText = (result?.errors || [])
+    .map((e) => String(e || '').trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((e) => escapeHtml(shortText(e, 150)));
+  if (errText.length) lines.push('', `<blockquote>⚠️ ${errText.join('\n⚠️ ')}</blockquote>`);
+  if (finalFailure) {
+    lines.push('', `<i>Bugun uchun ${TG_RULE_MAX_ATTEMPTS} urinish tugadi. Ertaga <b>${escapeHtml(time)}</b> da qayta urinadi.</i>`);
+  } else if (partial) {
+    lines.push('', `<i>Qolgan yangi medialar keyingi urinishda qayta yuboriladi.</i>`);
+  }
+  lines.push('', 'Boshqarish: /avto');
+  return lines.join('\n');
+}
+
+/**
+ * Kunlik avto-qoidalar ichidan hozir bajarilishi keraklarini tanlaydi (sof mantiq).
+ * Qoidalar tunda (uyqu rejimida) ishlamaydi; xatolik bo'lsa 5 daqiqadan so'ng,
+ * kuniga ko'pi bilan 3 marta urinadi.
+ */
+export function dueTelegramAutoRules(
+  now,
+  source = tgAutoRules,
+  catchup = TG_AUTO_RULE_CATCHUP_MINUTES,
+  nowMs = Date.now(),
+) {
+  const out = [];
+  if (!now || !now.date || !now.time) return out;
+  const nowMin = hmStringToMinutes(now.time);
+  if (isMinuteInSleepWindow(nowMin)) return out;
+  for (const [key, list] of Object.entries(source || {})) {
+    if (!Array.isArray(list)) continue;
+    for (const rule of list) {
+      if (!rule || rule.enabled === false) continue;
+      const time = autoRuleTime(rule);
+      const sched = hmStringToMinutes(time);
+      if (nowMin < sched) continue;
+      const late = nowMin - sched;
+      if (late > catchup) continue;
+      if (rule.lastRunDate === now.date) continue;
+      const attemptsToday =
+        rule.lastAttemptDate === now.date ? Number(rule.attempts || 0) : 0;
+      if (attemptsToday >= TG_RULE_MAX_ATTEMPTS) continue;
+      if (attemptsToday > 0) {
+        const lastMs = Date.parse(rule.lastAttemptAt || '');
+        if (Number.isFinite(lastMs) && nowMs - lastMs < TG_RULE_RETRY_MS) continue;
+      }
+      out.push({ key, rule, occurrenceDate: now.date, scheduledTime: time, lateMinutes: late });
+    }
+  }
+  return out;
+}
+
+/**
+ * Vaqti kelgan avto-qoidalarni bajaradi: har biri uchun ulanish faqat bajarish
+ * paytida ochiladi va darhol yopiladi. Natija egasiga hisobot qilinadi.
+ */
+export async function runDueTelegramAutoRules(now = tashkentParts(), deps = {}) {
+  const summary = { ok: true, ran: 0, sent: 0, none: 0, errors: 0, skipped: '' };
+  const source = deps.source || tgAutoRules;
+  const save = typeof deps.save === 'function' ? deps.save : saveState;
+  const send =
+    typeof deps.send === 'function'
+      ? deps.send
+      : (chatId, text, extra) => sendMessage(chatId, text, extra);
+  const connect =
+    typeof deps.connect === 'function' ? deps.connect : connectTelegramAutomationAccounts;
+  const close =
+    typeof deps.close === 'function' ? deps.close : closeTelegramAutomationAccounts;
+  const nowMs = Number.isFinite(Number(deps.nowMs)) ? Number(deps.nowMs) : Date.now();
+  const configured =
+    typeof deps.configured === 'boolean' ? deps.configured : tgSyncConfigured();
+  if (!configured) {
+    summary.skipped = 'not_configured';
+    return summary;
+  }
+  if (isSleepTime(now)) {
+    summary.skipped = 'sleep';
+    return summary;
+  }
+  if (tgAutoRuleBusy || tgAutoBusy) {
+    summary.skipped = 'busy';
+    return summary;
+  }
+  tgAutoRuleBusy = true;
+  tgAutoBusy = true; // interaktiv media yuborish bilan bir vaqtda ishlamasin
+  try {
+    const due = dueTelegramAutoRules(now, source, TG_AUTO_RULE_CATCHUP_MINUTES, nowMs);
+    for (const item of due) {
+      const rule = item.rule;
+      const issuerChatId = String(rule.chatId || item.key || '');
+      const notifyChatId = isOwnerChat(issuerChatId)
+        ? issuerChatId
+        : isOwnerChat(item.key)
+          ? String(item.key)
+          : '';
+      if (!notifyChatId) continue; // faqat egasi hisoblari
+
+      summary.ran += 1;
+      const attemptsToday =
+        rule.lastAttemptDate === now.date ? Number(rule.attempts || 0) : 0;
+      rule.attempts = attemptsToday + 1;
+      rule.lastAttemptDate = now.date;
+      rule.lastAttemptAt = new Date(nowMs).toISOString();
+      rule.lastError = '';
+      save();
+
+      let accounts = [];
+      let result = null;
+      try {
+        const conn = await connect();
+        accounts = conn?.accounts || [];
+        if (!accounts.length) {
+          throw new Error(
+            "Ulangan userbot sessiyalaridan birortasi ham ishlamadi. Railway'dagi sessiyalarni tekshiring.",
+          );
+        }
+        const action = {
+          type: 'tgmedia',
+          keyword: rule.keyword || '',
+          mediaType: rule.mediaType === 'video' ? 'video' : 'photo',
+          limit: rule.limit,
+          target: rule.target,
+        };
+        const planned = await planTelegramMediaAutomation(action, issuerChatId, accounts, {
+          excludeIds: Array.isArray(rule.sentIds) ? rule.sentIds : [],
+        });
+        if (!planned.ok) throw new Error(planned.error || 'Media rejasi tuzilmadi.');
+        const plan = planned.plan;
+        const baseResult = {
+          mediaType: plan.mediaType,
+          keyword: plan.keyword,
+          sourceLabel: tgAccountLabel(plan.source),
+          targetLabel: tgAccountLabel(plan.target),
+        };
+        if (!plan.items.length) {
+          result = { ...baseResult, status: 'none', sent: 0, failed: 0, errors: [] };
+          rule.lastRunDate = now.date;
+          rule.attempts = 0;
+          rule.lastError = '';
+        } else {
+          const res = await executeTelegramMediaPlan(plan, accounts);
+          const sentIds = Array.isArray(res.sentIds) ? res.sentIds : [];
+          if (sentIds.length) {
+            const prev = Array.isArray(rule.sentIds) ? rule.sentIds : [];
+            rule.sentIds = [...prev, ...sentIds].slice(-TG_AUTO_SENT_HISTORY);
+          }
+          const errors = (res.errors || []).map((s) => String(s)).slice(0, 3);
+          result = {
+            ...baseResult,
+            status: res.ok ? 'sent' : Number(res.sent) > 0 ? 'partial' : 'failed',
+            sent: Number(res.sent) || 0,
+            failed: Number(res.failed) || 0,
+            errors,
+          };
+          if (res.ok) {
+            rule.lastRunDate = now.date;
+            rule.attempts = 0;
+            rule.lastError = '';
+          } else {
+            rule.lastError = (
+              errors[0] || `Yuborilmadi (${Number(res.failed) || 0} ta xatolik)`
+            ).slice(0, 160);
+          }
+        }
+      } catch (err) {
+        const msg = monitorShortError(err);
+        rule.lastError = msg.slice(0, 160);
+        result = {
+          status: 'error',
+          sent: 0,
+          failed: 0,
+          errors: [msg],
+          mediaType: rule.mediaType === 'video' ? 'video' : 'photo',
+          keyword: rule.keyword || '',
+          sourceLabel: issuerChatId,
+          targetLabel: describeTgAutoTarget(rule.target),
+        };
+      } finally {
+        try {
+          await close(accounts);
+        } catch {
+          // ulanish allaqachon yopilgan bo'lishi mumkin
+        }
+      }
+
+      const finalFailure =
+        ['failed', 'error'].includes(result.status) &&
+        Number(rule.attempts) >= TG_RULE_MAX_ATTEMPTS;
+      const text = buildTelegramAutoRuleResultText(rule, result, { finalFailure });
+      try {
+        const sentMsg = await send(notifyChatId, text, mainKeyboard());
+        if (!sentMsg) {
+          recordMonitorError('tg_rule_notify', new Error('Xabar yuborilmadi'), { alert: false });
+        }
+      } catch (err) {
+        recordMonitorError('tg_rule_notify', err, { alert: false });
+      }
+
+      if (result.status === 'sent') {
+        summary.sent += result.sent;
+        addMonitorEvent('tg_rule_run', {
+          severity: 'info',
+          chatId: notifyChatId,
+          detail: `Avto-qoida: ${result.sent} ta ${result.mediaType === 'video' ? 'video' : 'rasm'} yuborildi (${result.keyword || "kalit so'zsiz"})`,
+        });
+      } else if (result.status === 'none') {
+        summary.none += 1;
+        addMonitorEvent('tg_rule_run', {
+          severity: 'info',
+          chatId: notifyChatId,
+          detail: `Avto-qoida: yangi media yo'q (${result.keyword || "kalit so'zsiz"})`,
+        });
+      } else {
+        summary.errors += 1;
+        addMonitorEvent('tg_rule_fail', {
+          severity: 'warn',
+          chatId: notifyChatId,
+          detail: `Avto-qoida xatosi (urinish ${rule.attempts}/${TG_RULE_MAX_ATTEMPTS}): ${rule.lastError || result.errors?.[0] || 'xatolik'}`,
+        });
+      }
+      save();
+    }
+    summary.ok = summary.errors === 0;
+    return summary;
+  } catch (err) {
+    recordMonitorError('tg_auto_rule_runner', err, {
+      alert: true,
+      alertTitle: 'Avto-qoida ishida kutilmagan xato',
+    });
+    return { ...summary, ok: false };
+  } finally {
+    tgAutoRuleBusy = false;
+    tgAutoBusy = false;
+  }
+}
+
+async function handleTelegramAutoRule(chatId, rule) {
+  if (!isOwnerChat(chatId)) {
+    recordOwnerDenied(chatId, 'rule');
+    await sendMessage(chatId, '⛔ Bu amal faqat bot egasi hisoblaridan foydalanadi.');
+    return;
+  }
+  if (!tgSyncConfigured()) {
+    await sendMessage(
+      chatId,
+      "⚠️ Avto-qoidalar uchun userbot sessiyalari sozlanmagan (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_* kerak).",
+    );
+    return;
+  }
+  if (!rule.target || rule.target.kind === 'self') {
+    await sendMessage(
+      chatId,
+      "🎯 <b>Manzil akkaunt kerak</b>\n\nQaysi akkauntga yuborishni ham yozing: masalan, «2-chi akkauntimga» yoki @username.\n" +
+        "Manba — shu hisobning Saqlangan xabarlari.",
+    );
+    return;
+  }
+  const list = getTelegramAutoRuleList(chatId);
+  if (list.length >= TG_AUTO_RULE_MAX) {
+    await sendMessage(
+      chatId,
+      `⚠️ Avto-qoidalar chegarasi (${TG_AUTO_RULE_MAX} ta) to'ldi. Avval <code>/avto</code> orqali keraksizini o'chiring.`,
+    );
+    return;
+  }
+  pruneTgAutoRulePending();
+  const token = crypto.randomBytes(8).toString('hex');
+  tgAutoRulePending.set(token, {
+    chatId: String(chatId),
+    createdAt: Date.now(),
+    rule,
+  });
+  const view = formatTelegramAutoRulePreview(rule, token);
+  await sendMessage(chatId, view.text, {
+    reply_markup: { inline_keyboard: view.keyboard },
+  });
+  console.log(
+    `🤖 TG avto-qoida tasdiqlash: chat=${chatId}, kalit=${rule.keyword || '-'}, ` +
+      `tur=${rule.mediaType}, vaqt=${autoRuleTime(rule)}`,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Telegram kuzatuv qoidalari: «PUBG haqida yangi xabar kelsa menga xabar ber»,
+// «Aziz yozsa menga xabar ber» — kiruvchi sinxronlangan xabarlar bo'yicha.
+// ---------------------------------------------------------------------------
+function cleanTgWatchValue(raw) {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s"'`«»“”.,;:!?()\-–—]+|[\s"'`«»“”.,;:!?()\-–—]+$/g, '')
+    .trim()
+    .slice(0, 60);
+}
+
+/**
+ * Kuzatuv buyrug'ini tuzilmaviy tahlil qiladi. Faqat aniq shakllar qabul qilinadi:
+ *   «PUBG haqida yangi xabar kelsa menga xabar ber» -> keyword
+ *   «Aziz yozsa menga xabar ber»                    -> person
+ * Qaytaradi: { type: 'tgwatch', kind: 'keyword'|'person', value } yoki null.
+ */
+export function parseTelegramWatchRule(text) {
+  const src = normalizeUzbekText(text).replace(/[.!?…]+$/u, '').trim();
+  if (!src) return null;
+  const keywordPatterns = [
+    /^(?:menga\s+)?(.+?)\s+haqida(?:\s+(?:yangi|kelgan))?\s+xabar(?:lar)?\s+kelsa\s+(?:menga\s+)?xabar\s+ber(?:ing)?$/iu,
+    /^(?:menga\s+)?(.+?)\s+(?:ga\s+oid|bo['’ʻ]?yicha|to['’ʻ]?g['’ʻ]?risida)\s+(?:yangi\s+)?xabar(?:lar)?\s+kelsa\s+(?:menga\s+)?xabar\s+ber(?:ing)?$/iu,
+  ];
+  for (const rx of keywordPatterns) {
+    const m = rx.exec(src);
+    if (!m) continue;
+    const value = cleanTgWatchValue(m[1]);
+    if (value) return { type: 'tgwatch', kind: 'keyword', value };
+  }
+  const personPatterns = [
+    /^(?:menga\s+)?(.+?)\s+(?:yozsa|xabar\s+yozsa|yozib\s+yuborsa|aloqaga\s+chiqsa)\s+(?:menga\s+)?xabar\s+ber(?:ing)?$/iu,
+    /^(?:menga\s+)?(.+?)\s*dan\s+(?:yangi\s+)?xabar(?:lar)?\s+kelsa\s+(?:menga\s+)?xabar\s+ber(?:ing)?$/iu,
+    /^(?:menga\s+)?(.+?)\s+ning\s+(?:yangi\s+)?xabar(?:i|lar)?\s+kelsa\s+(?:menga\s+)?xabar\s+ber(?:ing)?$/iu,
+  ];
+  for (const rx of personPatterns) {
+    const m = rx.exec(src);
+    if (!m) continue;
+    const value = cleanTgWatchValue(m[1])
+      .replace(/^(?:ertaga|bugun|kecha|indin|hozir|tezda)\s+/iu, '')
+      .replace(/\s+(?:dan|ning)$/iu, '')
+      .trim();
+    if (value) return { type: 'tgwatch', kind: 'person', value };
+  }
+  return null;
+}
+
+function normalizeTgWatchText(value) {
+  return normalizeUzbekText(value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}']+/gu, ' ')
+    .trim();
+}
+
+/** Bitta kiruvchi xabar kuzatuv qoidasiga mos keladimi (sof mantiq). */
+export function telegramWatchRuleMatches(rule, item = {}) {
+  const value = normalizeTgWatchText(rule?.value);
+  if (!value) return false;
+  if (rule.kind === 'person') {
+    const source = normalizeTgWatchText(
+      [item.sender, item.title, item.username].filter(Boolean).join(' '),
+    );
+    const tokens = new Set(source.split(' ').filter(Boolean));
+    return value.split(' ').filter(Boolean).every((tok) => tokens.has(tok));
+  }
+  // Kalit so'z faqat xabar matnida qidiriladi (chat nomi tasodifiy mos tushmasin).
+  const hay = normalizeTgWatchText(item.text || '');
+  return tgAutoMatchKeyword(hay, value);
+}
+
+function normalizeWatchKey(value) {
+  return String(value || '').toLowerCase().replace(/[’ʻ`]/g, "'").replace(/\s+/g, ' ').trim();
+}
+
+/** Tasdiqlangan kuzatuv qoidasini saqlaydi (faqat egasi hisoblari, max 20 ta). */
+export function saveTelegramWatchRule(chatId, parsed, { nowMs = Date.now() } = {}) {
+  if (!isOwnerChat(chatId)) {
+    return { ok: false, error: 'Bu amal faqat bot egasi hisoblaridan foydalanadi.' };
+  }
+  if (!parsed || parsed.type !== 'tgwatch' || !['keyword', 'person'].includes(parsed.kind)) {
+    return { ok: false, error: "Kuzatuv buyrug'i noto'g'ri." };
+  }
+  const value = cleanTgWatchValue(parsed.value);
+  if (!value) return { ok: false, error: "Kuzatiladigan so'z yoki ism bo'sh bo'lmasligi kerak." };
+  const key = dataKey(chatId);
+  if (!Array.isArray(tgWatchRules[key])) tgWatchRules[key] = [];
+  const list = tgWatchRules[key];
+  const norm = normalizeWatchKey(value);
+  if (
+    list.some(
+      (r) => r && r.kind === parsed.kind && normalizeWatchKey(r.value) === norm,
+    )
+  ) {
+    return { ok: false, error: "Bunday kuzatuv qoidasi allaqachon mavjud." };
+  }
+  if (list.length >= TG_WATCH_MAX_RULES) {
+    return {
+      ok: false,
+      error: `Kuzatuv qoidalari chegarasi: ${TG_WATCH_MAX_RULES} ta. Avval /kuzatuv orqali keraksizini o'chiring.`,
+    };
+  }
+  const at = Number(nowMs) || Date.now();
+  const rule = {
+    id: `watch-${at}-${list.length + 1}-${crypto.randomBytes(3).toString('hex')}`,
+    chatId: String(chatId),
+    kind: parsed.kind,
+    value,
+    enabled: true,
+    createdAt: at,
+    seen: {},
+  };
+  list.push(rule);
+  saveState();
+  return { ok: true, rule };
+}
+
+function getTelegramWatchRuleList(chatId) {
+  const key = dataKey(chatId);
+  if (!Array.isArray(tgWatchRules[key])) return [];
+  return tgWatchRules[key];
+}
+
+export function deleteTelegramWatchRule(chatId, index) {
+  if (!isOwnerChat(chatId)) return null;
+  const list = getTelegramWatchRuleList(chatId);
+  const i = Number(index) - 1;
+  if (!Number.isInteger(i) || i < 0 || i >= list.length) return null;
+  const [removed] = list.splice(i, 1);
+  saveState();
+  return removed || null;
+}
+
+export function setTelegramWatchRuleEnabled(chatId, index, enabled) {
+  if (!isOwnerChat(chatId)) return null;
+  const list = getTelegramWatchRuleList(chatId);
+  const i = Number(index) - 1;
+  if (!Number.isInteger(i) || i < 0 || i >= list.length) return null;
+  const rule = list[i];
+  if (!rule) return null;
+  rule.enabled = Boolean(enabled);
+  saveState();
+  return rule;
+}
+
+export function hasActiveTelegramWatchRules(source = tgWatchRules) {
+  for (const list of Object.values(source || {})) {
+    if (Array.isArray(list) && list.some((r) => r && r.enabled !== false)) return true;
+  }
+  return false;
+}
+
+function tgWatchRuleSummary(rule) {
+  return rule?.kind === 'person'
+    ? `👤 ${rule.value} yozsa`
+    : `🔎 «${rule.value}» haqida`;
+}
+
+export function watchRulesListView(chatId) {
+  const list = getTelegramWatchRuleList(chatId);
+  const lines = ['👀 <b>KUZATUV QOIDALARI</b>', ''];
+  if (!list.length) {
+    lines.push(
+      "<blockquote>▫️ Hozircha kuzatuv qoidalari yo'q.\n\n" +
+        '➕ Masalan:\n' +
+        '<code>PUBG haqida yangi xabar kelsa menga xabar ber</code>\n' +
+        '<code>Aziz yozsa menga xabar ber</code></blockquote>',
+    );
+    return { text: lines.join('\n'), keyboard: [] };
+  }
+  lines.push(
+    `<i>Jami: ${list.length} ta · faqat egasining ulangan akkauntlariga kelgan kiruvchi xabarlar</i>`,
+    '',
+  );
+  list.slice(0, TG_WATCH_MAX_RULES).forEach((r, i) => {
+    const off = r.enabled === false ? " · ⏸ o'chirilgan" : '';
+    lines.push(
+      `<b>${i + 1}.</b> ${escapeHtml(tgWatchRuleSummary(r))}${off}`,
+    );
+  });
+  lines.push(
+    '',
+    "Boshqarish: <code>/kuzatuv o'chir N</code> · <code>/kuzatuv off N</code> · <code>/kuzatuv on N</code>",
+  );
+  return { text: lines.join('\n'), keyboard: [] };
+}
+
+export function buildTelegramWatchAlertText(rule, matches = []) {
+  const list = Array.isArray(matches) ? matches.slice(0, TG_WATCH_MAX_PER_SCAN) : [];
+  const lines = [
+    '👀 <b>KUZATUV: yangi xabar</b>',
+    '',
+    `<blockquote>${rule?.kind === 'person' ? `👤 Kuzatilayotgan shaxs: <b>${escapeHtml(rule.value)}</b>` : `🔎 Kalit so'z: <b>${escapeHtml(rule?.value || '')}</b>`}\n` +
+      `📊 Topilgan xabarlar: <b>${list.length} ta</b></blockquote>`,
+    '',
+  ];
+  list.forEach((m, i) => {
+    const who = m.sender || (m.type === 'group' ? 'A’zo' : m.title);
+    const when = [m.time, m.date].filter(Boolean).join(' · ');
+    lines.push(
+      `<b>${i + 1}.</b> 💬 ${escapeHtml(m.title || "Noma'lum")}` +
+        `${m.username ? ` <i>(@${escapeHtml(m.username)})</i>` : ''}` +
+        ` · <code>${escapeHtml(m.account || '')}</code>`,
+    );
+    lines.push(
+      `👤 ${escapeHtml(who)}${when ? ` · 🕐 ${escapeHtml(when)}` : ''}`,
+    );
+    lines.push(`<blockquote>${escapeHtml(shortText(m.text || '', 260))}</blockquote>`);
+  });
+  lines.push('', '<i>Boshqarish: /kuzatuv</i>');
+  return lines.join('\n');
+}
+
+/**
+ * Sync'dan keyin kuzatuv qoidalarini tekshiradi va yangi mos xabarlar bo'yicha
+ * egasiga xabar yuboradi. Hech qachon throw qilmaydi (sync'ni buzmaydi).
+ */
+export async function runTelegramWatchersAfterSync(deps = {}) {
+  const source = deps.source || tgLog;
+  const rules = deps.rules || tgWatchRules;
+  const send =
+    typeof deps.send === 'function'
+      ? deps.send
+      : (chatId, text, extra) => sendMessage(chatId, text, extra);
+  const save = typeof deps.save === 'function' ? deps.save : saveState;
+  const nowMs = Number.isFinite(Number(deps.nowMs)) ? Number(deps.nowMs) : Date.now();
+  const summary = { ok: true, matched: 0, alerts: 0, failed: 0 };
+  try {
+    let changed = false;
+    const pendingAlerts = [];
+    let budget = TG_WATCH_MAX_ALERTS;
+    for (const [storeKey, list] of Object.entries(rules || {})) {
+      if (!Array.isArray(list)) continue;
+      for (const rule of list) {
+        if (!rule || rule.enabled === false) continue;
+        const targetChat = String(rule.chatId || storeKey);
+        // Xavfsizlik: faqat egasi hisoblariga yuboriladi
+        if (!isOwnerChat(targetChat)) continue;
+        const createdMs = Number(rule.createdAt);
+        if (!Number.isFinite(createdMs) || createdMs <= 0) continue;
+        const seen =
+          rule.seen && typeof rule.seen === 'object' && !Array.isArray(rule.seen)
+            ? rule.seen
+            : (rule.seen = {});
+        const matches = [];
+        for (const [day, accounts] of Object.entries(source || {})) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !accounts || typeof accounts !== 'object') continue;
+          for (const [account, peers] of Object.entries(accounts)) {
+            if (!peers || typeof peers !== 'object') continue;
+            for (const [peerId, th] of Object.entries(peers)) {
+              if (!th || !Array.isArray(th.messages)) continue;
+              for (const m of th.messages) {
+                if (!m || m.out) continue;
+                const tsMs = toUnixMs(m.ts);
+                if (!tsMs || tsMs < createdMs) continue;
+                if (nowMs - tsMs > TG_WATCH_MAX_AGE_MS) continue;
+                const matchKey = `${day}|${account}|${peerId}|${m.id ?? ''}|${m.ts ?? ''}`;
+                if (seen[matchKey]) continue;
+                const item = {
+                  title: th.title || "Noma'lum",
+                  username: th.username || '',
+                  type: th.type === 'group' ? 'group' : 'private',
+                  sender: m.sender || '',
+                  text: m.text || '',
+                };
+                if (!telegramWatchRuleMatches(rule, item)) continue;
+                matches.push({
+                  key: matchKey,
+                  tsMs,
+                  account,
+                  date: day,
+                  time: m.time || '',
+                  title: item.title,
+                  username: item.username,
+                  type: item.type,
+                  sender: item.sender,
+                  text: item.text,
+                });
+              }
+            }
+          }
+        }
+        if (!matches.length) continue;
+        // Umumiy cap tugagan bo'lsa, xabarlar keyingi sinxronda ko'riladi (yo'qolmaydi)
+        if (budget <= 0) continue;
+        matches.sort((a, b) => b.tsMs - a.tsMs);
+        const chosen = matches.slice(0, TG_WATCH_MAX_PER_SCAN);
+        // Faqat hozir yuboriladigan xabarlarni belgilaymiz; qolganlari keyingi
+        // sinxronda (cap tufayli) yetkaziladi — hech biri yo'qolmaydi.
+        const chosenKeys = chosen.map((m) => m.key);
+        for (const key of chosenKeys) {
+          seen[key] = nowMs;
+          changed = true;
+        }
+        // Eng eski belgilarni tozalaymiz (obyekt kalitlari kiritilish tartibida)
+        const seenKeys = Object.keys(seen);
+        if (seenKeys.length > TG_WATCH_SEEN_LIMIT) {
+          for (const key of seenKeys.slice(0, seenKeys.length - TG_WATCH_SEEN_LIMIT)) {
+            delete seen[key];
+          }
+        }
+        pendingAlerts.push({ rule, chatId: targetChat, matches: chosen, allKeys: chosenKeys });
+        budget -= 1;
+        summary.matched += chosen.length;
+      }
+    }
+
+    for (const alert of pendingAlerts) {
+      let sent = false;
+      try {
+        const res = await send(alert.chatId, buildTelegramWatchAlertText(alert.rule, alert.matches));
+        sent = res !== null && res !== false && res !== undefined;
+      } catch (err) {
+        recordMonitorError('telegram_watch_alert', err, { alert: false });
+      }
+      if (sent) {
+        summary.alerts += 1;
+        changed = true;
+        addMonitorEvent('watch_alert', {
+          severity: 'info',
+          chatId: alert.chatId,
+          detail: `Kuzatuv: ${alert.rule.value} — ${alert.matches.length} ta xabar`,
+        });
+        console.log(
+          `👀 Kuzatuv xabari yuborildi: chat=${alert.chatId}, qoida=${alert.rule.value}, xabarlar=${alert.matches.length}`,
+        );
+      } else {
+        summary.failed += 1;
+        // Yuborilmadi: keyingi sinxronda qayta urinish uchun belgilarni ochamiz
+        if (alert.rule.seen && typeof alert.rule.seen === 'object') {
+          for (const key of alert.allKeys) delete alert.rule.seen[key];
+        }
+        changed = true;
+      }
+    }
+    if (changed) save();
+    return summary;
+  } catch (err) {
+    recordMonitorError('telegram_watchers', err, { alert: false });
+    console.error('👀 Telegram kuzatuvi xatosi:', redactSecrets(err));
+    return { ...summary, ok: false };
+  }
+}
+
+async function handleTelegramWatchRule(chatId, parsed) {
+  if (!isOwnerChat(chatId)) {
+    recordOwnerDenied(chatId, 'rule');
+    await sendMessage(chatId, '⛔ Bu amal faqat bot egasi hisoblaridan foydalanadi.');
+    return;
+  }
+  if (!tgSyncConfigured()) {
+    await sendMessage(
+      chatId,
+      "⚠️ Kuzatuv uchun userbot sessiyalari sozlanmagan (TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_SESSION_* kerak).",
+    );
+    return;
+  }
+  const saved = saveTelegramWatchRule(chatId, parsed);
+  if (!saved.ok) {
+    await sendMessage(chatId, `⚠️ ${escapeHtml(saved.error)}`);
+    return;
+  }
+  const rule = saved.rule;
+  const total = getTelegramWatchRuleList(chatId).length;
+  const everyMin = Math.max(
+    1,
+    Math.round(Math.min(TG_SYNC_INTERVAL_MS, TG_WATCH_SYNC_INTERVAL_MS) / 60000),
+  );
+  const what =
+    rule.kind === 'person'
+      ? `👤 <b>${escapeHtml(rule.value)}</b> yozganda`
+      : `🔎 <b>${escapeHtml(rule.value)}</b> haqida yangi xabar kelganda`;
+  await sendWithMenu(
+    chatId,
+    [
+      "👀 <b>KUZATUV QO'YILDI</b>",
+      '',
+      `<blockquote>${what} sizga xabar beraman.\n\n` +
+        `📱 Ikkala ulangan akkauntning kiruvchi xabarlari tekshiriladi.\n` +
+        `⏱ Kunduzi taxminan har ${everyMin} daqiqada yangilanadi; tunda bot uxlaydi.\n` +
+        `📋 Faol qoidalar: ${total} ta</blockquote>`,
+      '',
+      "Boshqarish: <code>/kuzatuv</code> · O'chirish: <code>/kuzatuv o'chir 1</code>",
+    ].join('\n'),
+  );
 }
 
 export function formatDigest({
@@ -4309,6 +5702,7 @@ export function buildHelpText() {
     '• <code>/note [matn]</code> · <code>/notes</code> · <code>/delnote N</code>',
     "• <code>/reminder [matn]</code> — eslatma qo'yish · <code>/reminders</code> — ro'yxat",
     "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chib qolsa <b>60 daqiqagacha</b> kechikib bo'lsa ham yetib boradi",
+    "• Takrorlanuvchi: «har kuni soat 09:00 da dori ichish» · «har dushanba, chorshanba soat 10:00 da ...» · «har 2 kunda ...» · «har oyning 1-sanasida ...»",
     '',
     '🎤 <b>OVOZLI XABAR</b>',
     "• Ovozli xabar yuborsangiz, u matnga aylanadi va xuddi matndek bajariladi",
@@ -4319,13 +5713,18 @@ export function buildHelpText() {
     '⏰ <b>AVTOMATIK XABARLAR</b>',
     `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b>`,
     `📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
-    '• <code>/digest on | off</code> · <code>/hisobot on | off</code>',
+    `🛡 Xavfsizlik hisoboti — har kuni <b>${SECURITY_REPORT_LABEL}</b> (faqat egasiga)`,
+    '• <code>/digest on | off</code> · <code>/hisobot on | off</code> · <code>/xavfsizlik</code>',
     `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi`,
     "• Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi",
     '',
+    '🤖 <b>AVTOMATIK MEDIA VA KUZATUV</b>',
+    "• «Saqlangan xabarlardan PUBG ga oid yangi rasmlarni 2-chi akkauntimga avtomatik yubor» — har kuni <b>10:00</b> da (yoki aytilgan vaqtda), faqat yangi media; boshqarish: <code>/avto</code>",
+    "• «PUBG haqida yangi xabar kelsa menga xabar ber» yoki «Aziz yozsa menga xabar ber» — kiruvchi xabarlar bo'yicha darhol ogohlantiradi; boshqarish: <code>/kuzatuv</code>",
+    '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> — AI bilan suhbat · <code>/cancel</code> — bekor qilish',
-    '• <code>/weather [shahar]</code> — ob-havo · <code>/malumot</code> — shaxsiy ma\'lumotlar',
+    "• <code>/weather [shahar]</code> — ob-havo · <code>/malumot</code> — shaxsiy ma'lumotlar",
     '• <code>/parollar</code> — parollar seyfi',
     '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
     '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
@@ -4740,6 +6139,7 @@ Bu botga kirish uchun parol kerak.
         resetWaitingStates(user);
         await deleteUserMessage(chatId, msg.message_id);
         if (!isOwnerChat(chatId)) {
+          recordOwnerDenied(chatId, 'admin');
           await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
           return;
         }
@@ -4755,11 +6155,19 @@ Bu botga kirish uchun parol kerak.
         await deleteUserMessage(chatId, msg.message_id);
         user.waitingForAdminCurrentPassword = false;
         if (!isOwnerChat(chatId)) {
+          recordOwnerDenied(chatId, 'admin');
           resetWaitingStates(user);
           await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
           return;
         }
         if (!checkLoginPassword(text)) {
+          addMonitorEvent('admin_bad_password', {
+            severity: 'warn',
+            chatId,
+            detail: 'Admin: joriy parol noto‘g‘ri kiritildi',
+            alert: false,
+          });
+          saveState();
           resetWaitingStates(user);
           const view = buildAdminSettingsView();
           await sendMessage(
@@ -4781,6 +6189,7 @@ Bu botga kirish uchun parol kerak.
       if (user.waitingForAdminPassword) {
         await deleteUserMessage(chatId, msg.message_id);
         if (!isOwnerChat(chatId)) {
+          recordOwnerDenied(chatId, 'admin');
           resetWaitingStates(user);
           await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
           return;
@@ -4817,6 +6226,7 @@ Bu botga kirish uchun parol kerak.
         user.pendingAdminPassword = null;
         await deleteUserMessage(chatId, msg.message_id);
         if (!isOwnerChat(chatId)) {
+          recordOwnerDenied(chatId, 'admin');
           resetWaitingStates(user);
           await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.");
           return;
@@ -4949,18 +6359,39 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
       // Eslatma vaqti kiritish rejimi
       if (user.waitingForReminderTime) {
         recordChatMessage(chatId, 'user', text);
+        const recurringInput = parseRecurringReminderCommand(text);
         const time =
+          recurringInput?.time ||
           parseReminderTime(text) ||
           voiceIntent?.time ||
           extractReminderTime(text).time ||
           null;
+        const recurrence = recurringInput?.recurrence || user.pendingReminderRecurrence || null;
         if (time) {
-          const reminderText = (user.pendingReminder || 'Eslatma').trim().slice(0, 500) || 'Eslatma';
-          const reminder = addReminder(chatId, reminderText, time);
+          const reminderText =
+            String(user.pendingReminder || recurringInput?.text || 'Eslatma')
+              .trim()
+              .slice(0, 500) || 'Eslatma';
+          const reminder = addReminder(chatId, reminderText, time, { recurrence });
+          if (!reminder) {
+            await sendMessage(
+              chatId,
+              "❌ Vaqtni to'g'ri formatda kiriting (masalan: <code>14:30</code> yoki <code>1430</code>). Bekor qilish uchun /cancel yuboring.",
+            );
+            return;
+          }
           user.waitingForReminderTime = false;
           user.pendingReminder = null;
+          user.pendingReminderRecurrence = null;
           const view = reminderConfirmationView(reminder);
           await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+        } else if (recurringInput) {
+          user.pendingReminderRecurrence = recurringInput.recurrence;
+          const recTitle = reminderRecurrenceLabel(recurringInput.recurrence);
+          await sendMessage(
+            chatId,
+            `🔁 <b>${escapeHtml(recTitle)}</b> — saqlandi.\n\n⏰ Endi vaqtni kiriting (masalan: <code>09:00</code>):\n<i>Bekor qilish uchun /cancel</i>`,
+          );
         } else {
           await sendMessage(
             chatId,
@@ -4975,6 +6406,16 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
         recordChatMessage(chatId, 'user', text);
         const voiceReminder = voiceIntent?.type === 'reminder' ? voiceIntent : null;
         user.waitingForReminder = false;
+        const recurringText = parseRecurringReminderCommand(text);
+        if (recurringText) {
+          await applyRecurringReminderRequest(
+            chatId,
+            user,
+            recurringText,
+            voiceReminder?.time || null,
+          );
+          return;
+        }
         if (voiceReminder?.time) {
           const reminder = addReminder(chatId, voiceReminder.text, voiceReminder.time);
           if (reminder) {
@@ -4987,6 +6428,7 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
           }
         }
         user.pendingReminder = voiceReminder?.text || text;
+        user.pendingReminderRecurrence = null;
         user.waitingForReminderTime = true;
         await sendMessage(
           chatId,
@@ -5111,8 +6553,33 @@ Yangi o'yin uchun /game yuboring.
         return;
       }
 
-      // Shaxsiy Telegram avtomatikasi: saqlangan xabarlardan media topib boshqa akkauntga yuborish.
-      // Niyat faqat tuzilmaviy parser bilan tasdiqlanadi (AI erkin matni emas).
+      // Takrorlanuvchi eslatma: «har kuni soat 09:00 da dori ichish», «har dushanba, chorshanba soat 10:00 da ...»
+      // Buyruq faqat tuzilmaviy ibora bilan aniqlanadi; vaqt bo'lmasa bot soatni so'raydi.
+      const recurringInput = parseRecurringReminderCommand(text);
+      if (recurringInput && (recurringInput.time || recurringInput.explicit || fromVoice)) {
+        await applyRecurringReminderRequest(
+          chatId,
+          user,
+          recurringInput,
+          fromVoice ? voiceIntent?.time || null : null,
+        );
+        return;
+      }
+
+      // Telegram kuzatuv qoidasi: «PUBG haqida yangi xabar kelsa menga xabar ber» / «Aziz yozsa menga xabar ber»
+      const tgWatchRule = parseTelegramWatchRule(text);
+      if (tgWatchRule) {
+        await handleTelegramWatchRule(chatId, tgWatchRule);
+        return;
+      }
+
+      // Shaxsiy Telegram avtomatikasi: doimiy avto-qoida yoki bir martalik media yuborish.
+      // Ikkalasi ham faqat tuzilmaviy parser bilan tasdiqlanadi (AI erkin matni emas).
+      const tgAutoRule = parseTelegramAutoRule(text);
+      if (tgAutoRule) {
+        await handleTelegramAutoRule(chatId, tgAutoRule);
+        return;
+      }
       const tgAutoAction = parseTelegramAutomationAction(text);
       if (tgAutoAction) {
         await handleTelegramAutomation(chatId, tgAutoAction);
@@ -5199,6 +6666,7 @@ Yangi o'yin uchun /game yuboring.
       if (data.startsWith('admin:')) {
         const [, action] = data.split(':');
         if (!isOwnerChat(chatId)) {
+          recordOwnerDenied(chatId, 'admin');
           resetWaitingStates(user);
           await safeAnswerCallback(query, "⛔ Bu bo'lim faqat bot egasi hisobi uchun.", true);
           return;
@@ -5471,6 +6939,117 @@ Yangi o'yin uchun /game yuboring.
         return;
       }
 
+      if (data.startsWith('avtorule:')) {
+        if (!isOwnerChat(chatId)) {
+          recordOwnerDenied(chatId, 'rule');
+          await safeAnswerCallback(query, "⛔ Bu amal faqat bot egasi hisoblaridan foydalanadi.", true);
+          return;
+        }
+        const [, action, arg] = data.split(':');
+        const previewMsg = query?.message;
+        if (action === 'save') {
+          pruneTgAutoRulePending();
+          const pending = arg ? tgAutoRulePending.get(arg) : null;
+          const invalid = validateTgAutoRulePending(pending, { chatId, nowMs: Date.now() });
+          if (invalid) {
+            if (arg && pending && String(pending.chatId) === String(chatId)) {
+              tgAutoRulePending.delete(arg);
+            }
+            await safeAnswerCallback(query, invalid, true);
+            if (previewMsg?.message_id) {
+              try {
+                await bot.editMessageReplyMarkup(
+                  { inline_keyboard: [] },
+                  { chat_id: chatId, message_id: previewMsg.message_id },
+                );
+              } catch {
+                // eskirgan xabar
+              }
+            }
+            return;
+          }
+          if (tgAutoRuleBusy) {
+            await safeAnswerCallback(query, '⏳ Avto-qoida hozir bajarilmoqda, birozdan so‘ng urinib ko‘ring.', true);
+            return;
+          }
+          tgAutoRulePending.delete(arg);
+          const saved = saveTelegramAutoRule(chatId, pending.rule);
+          if (!saved.ok) {
+            await safeAnswerCallback(query, saved.error, true);
+            return;
+          }
+          await safeAnswerCallback(query, '✅ Avto-qoida saqlandi');
+          const rule = saved.rule;
+          await editOrSendCallback(chatId, query, {
+            text: [
+              '✅ <b>AVTOMATIK QOIDA SAQLANDI</b>',
+              '',
+              `<blockquote>📦 Manba: Saqlangan xabarlar\n` +
+                `🔍 Kalit so'z: ${rule.keyword ? escapeHtml(rule.keyword) : "yo'q (barcha media)"}\n` +
+                `🖼 Tur: ${rule.mediaType === 'video' ? 'video' : 'rasm'} · chegara: ${Number(rule.limit) || TG_AUTO_MAX_MEDIA} ta\n` +
+                `🎯 Manzil: ${escapeHtml(describeTgAutoTarget(rule.target))}\n` +
+                `🔁 Har kuni <b>${escapeHtml(autoRuleTime(rule))}</b> da (Toshkent) — faqat yangi media</blockquote>`,
+              '',
+              '📊 Natija shu chatga hisobot qilinadi. Boshqarish: /avto',
+            ].join('\n'),
+            keyboard: [],
+          });
+          console.log(
+            `✅ TG avto-qoida saqlandi: chat=${chatId}, kalit=${rule.keyword || '-'}, tur=${rule.mediaType}, vaqt=${autoRuleTime(rule)}`,
+          );
+          return;
+        }
+        if (action === 'cancel') {
+          const pending = arg ? tgAutoRulePending.get(arg) : null;
+          if (pending && String(pending.chatId) === String(chatId)) {
+            tgAutoRulePending.delete(arg);
+          }
+          await safeAnswerCallback(query, 'Bekor qilindi');
+          if (previewMsg?.message_id) {
+            try {
+              await bot.editMessageText('❌ Avto-qoida saqlash bekor qilindi.', {
+                chat_id: chatId,
+                message_id: previewMsg.message_id,
+                reply_markup: { inline_keyboard: [] },
+              });
+            } catch {
+              try {
+                await bot.editMessageReplyMarkup(
+                  { inline_keyboard: [] },
+                  { chat_id: chatId, message_id: previewMsg.message_id },
+                );
+              } catch {
+                // eskirgan xabar
+              }
+            }
+          }
+          return;
+        }
+        if (action === 'toggle') {
+          const idx = Number(arg);
+          const list = getTelegramAutoRuleList(chatId);
+          const cur = list[idx - 1];
+          if (!cur) {
+            await safeAnswerCallback(query, '⚠️ Qoida topilmadi', true);
+            await editOrSendCallback(chatId, query, autoRulesListView(chatId));
+            return;
+          }
+          const updated = setTelegramAutoRuleEnabled(chatId, idx, cur.enabled === false);
+          await safeAnswerCallback(query, updated?.enabled === false ? '⏸ Pauza' : '▶️ Yoqildi');
+          await editOrSendCallback(chatId, query, autoRulesListView(chatId));
+          return;
+        }
+        if (action === 'del') {
+          const idx = Number(arg);
+          const removed = deleteTelegramAutoRule(chatId, idx);
+          await safeAnswerCallback(query, removed ? "🗑 O'chirildi" : '⚠️ Qoida topilmadi');
+          await editOrSendCallback(chatId, query, autoRulesListView(chatId));
+          return;
+        }
+        await safeAnswerCallback(query);
+        return;
+      }
+
       if (data.startsWith('rem:')) {
         const [, action, arg1] = data.split(':');
 
@@ -5676,7 +7255,13 @@ ${noteList}
     const reminderText = (match?.[1] || '').trim();
 
     if (reminderText) {
+      const recurringArg = parseRecurringReminderCommand(reminderText);
+      if (recurringArg) {
+        await applyRecurringReminderRequest(chatId, user, recurringArg);
+        return;
+      }
       user.pendingReminder = reminderText;
+      user.pendingReminderRecurrence = null;
       user.waitingForReminderTime = true;
       await sendMessage(
         chatId,
@@ -5948,6 +7533,126 @@ Raqamni yozing: 👇
     );
   });
 
+  // /xavfsizlik — xavfsizlik va barqarorlik hisoboti (faqat egasi)
+  command(/^\/xavfsizlik(?:@\w+)?$/, async (msg) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    if (!isOwnerChat(chatId)) {
+      recordOwnerDenied(chatId, 'admin');
+      await sendMessage(chatId, "⛔ Bu hisobot faqat bot egasi hisoblari uchun.");
+      return;
+    }
+    await sendMessage(chatId, buildSecurityReport(sst.tashkentNow()), mainKeyboard());
+  });
+
+  // /avto — avtomatik media qoidalari ro'yxati va boshqaruvi (faqat egasi)
+  command(/^\/avto(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    if (!isOwnerChat(chatId)) {
+      recordOwnerDenied(chatId, 'rule');
+      await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisoblaridan foydalanadi.");
+      return;
+    }
+    const arg = normalizeUzbekText(match?.[1] || '').trim();
+    const withView = (view, header = '') =>
+      sendMessage(chatId, `${header ? `${header}\n\n` : ''}${view.text}`, {
+        reply_markup: { inline_keyboard: view.keyboard || [] },
+      });
+    if (!arg) {
+      await withView(autoRulesListView(chatId));
+      return;
+    }
+    const delMatch = /^(?:o['’]?chir|ochir|del|delete|olib\s+tashla)\s+(\d+)$/iu.exec(arg);
+    if (delMatch) {
+      const idx = Number(delMatch[1]);
+      const removed = deleteTelegramAutoRule(chatId, idx);
+      if (!removed) {
+        await sendMessage(chatId, `⚠️ ${idx}-avto-qoida topilmadi. Ro'yxat: /avto`);
+        return;
+      }
+      await withView(autoRulesListView(chatId), `🗑 <b>${idx}-avto-qoida o'chirildi.</b>`);
+      return;
+    }
+    const toggleMatch = /^(on|yoq|yoqish|enable|off|pauza|to['’]?xtat|disable)\s+(\d+)$/iu.exec(arg);
+    if (toggleMatch) {
+      const on = /^(on|yoq|yoqish|enable)$/i.test(toggleMatch[1]);
+      const idx = Number(toggleMatch[2]);
+      const updated = setTelegramAutoRuleEnabled(chatId, idx, on);
+      if (!updated) {
+        await sendMessage(chatId, `⚠️ ${idx}-avto-qoida topilmadi. Ro'yxat: /avto`);
+        return;
+      }
+      await withView(
+        autoRulesListView(chatId),
+        `${on ? '▶️' : '⏸'} <b>${idx}-avto-qoida ${on ? 'yoqildi' : "o'chirib turildi (pauza)"}.</b>`,
+      );
+      return;
+    }
+    await sendMessage(
+      chatId,
+      "Foydalanish: <code>/avto</code> — ro'yxat · <code>/avto o'chir N</code> · <code>/avto on N</code> · <code>/avto off N</code>",
+    );
+  });
+
+  // /kuzatuv — Telegram kuzatuv qoidalari (faqat egasi)
+  command(/^\/kuzatuv(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    if (!isOwnerChat(chatId)) {
+      recordOwnerDenied(chatId, 'rule');
+      await sendMessage(chatId, "⛔ Bu bo'lim faqat bot egasi hisoblaridan foydalanadi.");
+      return;
+    }
+    const arg = normalizeUzbekText(match?.[1] || '').trim();
+    if (!arg) {
+      await sendMessage(chatId, watchRulesListView(chatId).text);
+      return;
+    }
+    const delMatch = /^(?:o['’]?chir|ochir|del|delete|olib\s+tashla)\s+(\d+)$/iu.exec(arg);
+    if (delMatch) {
+      const idx = Number(delMatch[1]);
+      const removed = deleteTelegramWatchRule(chatId, idx);
+      if (!removed) {
+        await sendMessage(chatId, `⚠️ ${idx}-kuzatuv qoidasi topilmadi. Ro'yxat: /kuzatuv`);
+        return;
+      }
+      await sendMessage(
+        chatId,
+        `🗑 <b>${idx}-kuzatuv qoidasi o'chirildi.</b>\n\n${watchRulesListView(chatId).text}`,
+      );
+      return;
+    }
+    const toggleMatch = /^(on|yoq|yoqish|enable|off|pauza|to['’]?xtat|disable)\s+(\d+)$/iu.exec(arg);
+    if (toggleMatch) {
+      const on = /^(on|yoq|yoqish|enable)$/i.test(toggleMatch[1]);
+      const idx = Number(toggleMatch[2]);
+      const updated = setTelegramWatchRuleEnabled(chatId, idx, on);
+      if (!updated) {
+        await sendMessage(chatId, `⚠️ ${idx}-kuzatuv qoidasi topilmadi. Ro'yxat: /kuzatuv`);
+        return;
+      }
+      await sendMessage(
+        chatId,
+        `${on ? '▶️' : '⏸'} <b>${idx}-kuzatuv qoidasi ${on ? 'yoqildi' : "o'chirib turildi (pauza)"}.</b>\n\n${watchRulesListView(chatId).text}`,
+      );
+      return;
+    }
+    await sendMessage(
+      chatId,
+      "Foydalanish: <code>/kuzatuv</code> — ro'yxat · <code>/kuzatuv o'chir N</code> · <code>/kuzatuv on N</code> · <code>/kuzatuv off N</code>",
+    );
+  });
+
   // /stats
   command(/^\/stats(?:@\w+)?$/, async (msg) => {
     const chatId = String(msg.chat.id);
@@ -6021,6 +7726,7 @@ export function dueScheduled(now, state = scheduledLast) {
   const nowMinutes = hour * 60 + minute;
   const morning = [];
   const report = [];
+  const security = [];
   if (inWindow(nowMinutes, MORNING_HM, MORNING_CATCHUP_MINUTES)) {
     for (const chatId of getDigestRecipients().keys()) {
       if (state[`morning:${chatId}`] !== now.date) morning.push(chatId);
@@ -6031,7 +7737,13 @@ export function dueScheduled(now, state = scheduledLast) {
       if (state[`report:${chatId}`] !== now.date) report.push(chatId);
     }
   }
-  return { morning, report };
+  // Xavfsizlik/barqarorlik hisoboti: faqat egasi hisoblariga, kuniga bir marta
+  if (inWindow(nowMinutes, SECURITY_REPORT_HM, SECURITY_REPORT_CATCHUP_MINUTES)) {
+    for (const chatId of ownerChatIdSet()) {
+      if (state[`security:${chatId}`] !== now.date) security.push(chatId);
+    }
+  }
+  return { morning, report, security };
 }
 
 let scheduledBusy = false;
@@ -6043,10 +7755,26 @@ let scheduledBusy = false;
 async function processScheduledMessages(now) {
   if (scheduledBusy) return;
   const due = dueScheduled(now);
-  if (!due.morning.length && !due.report.length) return;
+  if (!due.morning.length && !due.report.length && !due.security.length) return;
 
   scheduledBusy = true;
   try {
+    if (due.security.length) {
+      const text = buildSecurityReport(sst.tashkentNow());
+      for (const chatId of due.security) {
+        const key = `security:${chatId}`;
+        scheduledLast[key] = now.date;
+        saveState();
+        try {
+          await sendMessage(chatId, text, mainKeyboard());
+          console.log(`🛡 Xavfsizlik hisoboti yuborildi: chat=${chatId}, vaqt=${now.time}`);
+        } catch (err) {
+          recordMonitorError('security_report', err, { alert: false });
+          console.error('Xavfsizlik hisobotini yuborish xatosi:', redactSecrets(err));
+        }
+      }
+    }
+
     for (const chatId of due.morning) {
       const key = `morning:${chatId}`;
       scheduledLast[key] = now.date;
@@ -6125,14 +7853,205 @@ function reminderCreatedInfo(reminder) {
   return { date: p.date, minutes: hmStringToMinutes(p.time) };
 }
 
+const UZ_WEEKDAY_NAMES = ['dushanba', 'seshanba', 'chorshanba', 'payshanba', 'juma', 'shanba', 'yakshanba'];
+const REMINDER_WEEKDAY_WORD = '(?:dushanba|seshanba|chorshanba|payshanba|juma|shanba|yakshanba)';
+
+function isoDateToUtcMs(dateStr) {
+  const [y, m, d] = String(dateStr || '').split('-').map(Number);
+  if (!y || !m || !d) return NaN;
+  return Date.UTC(y, m - 1, d);
+}
+
+function daysInMonthUtc(year, month) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** Takrorlanish obyektini xavfsiz normallashtiradi. Yo'q yoki noto'g'ri bo'lsa — har kuni. */
+export function normalizeReminderRecurrence(value) {
+  if (!value || typeof value !== 'object') return { kind: 'daily' };
+  const kind = String(value.kind || 'daily').toLowerCase();
+  if (kind === 'weekly') {
+    const days = [
+      ...new Set(
+        (Array.isArray(value.days) ? value.days : [])
+          .map(Number)
+          .filter((d) => Number.isInteger(d) && d >= 1 && d <= 7),
+      ),
+    ].sort((a, b) => a - b);
+    return days.length ? { kind: 'weekly', days } : { kind: 'daily' };
+  }
+  if (kind === 'interval') {
+    const every = Math.max(1, Math.min(60, Math.floor(Number(value.every) || 1)));
+    if (every <= 1) return { kind: 'daily' };
+    const anchor = /^\d{4}-\d{2}-\d{2}$/.test(String(value.anchor || ''))
+      ? String(value.anchor)
+      : null;
+    return anchor ? { kind: 'interval', every, anchor } : { kind: 'interval', every };
+  }
+  if (kind === 'monthly') {
+    const day = Math.max(1, Math.min(31, Math.floor(Number(value.day) || 1)));
+    return { kind: 'monthly', day };
+  }
+  return { kind: 'daily' };
+}
+
+/** Takrorlanishning o'qiladigan izohi: «har kuni», «har dushanba, chorshanba» ... */
+export function reminderRecurrenceLabel(value) {
+  const rec = normalizeReminderRecurrence(value);
+  if (rec.kind === 'weekly') {
+    return `har ${rec.days.map((d) => UZ_WEEKDAY_NAMES[d - 1]).join(', ')}`;
+  }
+  if (rec.kind === 'interval') {
+    return rec.every === 1 ? 'har kuni' : `har ${rec.every} kunda`;
+  }
+  if (rec.kind === 'monthly') return `har oyning ${rec.day}-sanasida`;
+  return 'har kuni';
+}
+
+/** Berilgan sana (YYYY-MM-DD) takrorlanish jadvaliga mos keladimi? */
+export function reminderRecurrenceMatches(reminder, occurrenceDate, recurrence = reminder?.recurrence) {
+  const rec = normalizeReminderRecurrence(recurrence);
+  if (rec.kind === 'daily') return true;
+  const occMs = isoDateToUtcMs(occurrenceDate);
+  if (!Number.isFinite(occMs)) return false;
+  if (rec.kind === 'weekly') {
+    return rec.days.includes(new Date(occMs).getUTCDay() || 7);
+  }
+  if (rec.kind === 'interval') {
+    const anchor = rec.anchor || reminderCreatedInfo(reminder)?.date || null;
+    const anchorMs = isoDateToUtcMs(anchor);
+    if (!Number.isFinite(anchorMs)) return true;
+    const diff = Math.round((occMs - anchorMs) / 86400000);
+    return diff >= 0 && diff % rec.every === 0;
+  }
+  if (rec.kind === 'monthly') {
+    const [y, m, d] = String(occurrenceDate).split('-').map(Number);
+    return d === Math.min(rec.day, daysInMonthUtc(y, m));
+  }
+  return true;
+}
+
+const REMINDER_WEEKDAY_TOKEN_RE = new RegExp(
+  `(?<![\\p{L}])(${REMINDER_WEEKDAY_WORD})(?![\\p{L}])`,
+  'giu',
+);
+
+const REMINDER_COMMAND_PREFIX_RE =
+  /^(?:eslatib\s+qo['’ʻ]?y(?:ing|ish)?(?:dan)?|eslatma\s+(?:qo['’ʻ]?sh(?:ing|ish)?|qilib\s+qo['’ʻ]?y(?:ing)?|ber(?:ing)?)|eslat(?:ing)?)\s*(?:[:,\-–—]\s*|\s+)/iu;
+
+function stripReminderCommandPrefix(value) {
+  return String(value || '').replace(REMINDER_COMMAND_PREFIX_RE, '').trim();
+}
+
+function cleanupReminderBody(raw) {
+  let s = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  s = s.replace(/^[\s,;:\-–—]+|[\s,;:\-–—]+$/g, '');
+  s = s.replace(/^(?:da|dan|kuni|va|hamda)\b[\s,;:\-–—]*/iu, '').trim();
+  return cleanActionText(s).slice(0, 500);
+}
+
+/**
+ * Takrorlanuvchi eslatma buyrug'ini tuzilmaviy tahlil qiladi (AI erkin matniga tayanmaydi):
+ *   «har kuni soat 09:00 da dori ichish»        -> daily + 09:00
+ *   «har dushanba, chorshanba soat 10:00 da ...» -> weekly [1,3] + 10:00
+ *   «har 2 kunda ...» / «har oyning 1-sanasida ...»
+ * Qaytaradi: { text, recurrence, time, explicit } yoki takrorlash iborasi bo'lmasa null.
+ * `explicit` — matn «eslatib qo'y ...» kabi aniq eslatma buyrug'i bilan boshlangan.
+ */
+export function parseRecurringReminderCommand(text) {
+  let src = normalizeUzbekText(text);
+  if (!src) return null;
+  // So'z bilan aytilgan sonlarni raqamga o'giramiz: «har ikki kunda» -> «har 2 kunda»
+  src = normalizeUzbekText(replaceSpokenCountsWithDigits(src));
+  const explicit = REMINDER_COMMAND_PREFIX_RE.test(src);
+  src = stripReminderCommandPrefix(src);
+  // Takrorlash iborasi matnning boshida bo'lishi shart (odatiy gapni eslatma deb qabul qilmaslik uchun)
+  if (!/^(?:har\b|kundalik\b)/iu.test(src)) return null;
+
+  let recurrence = null;
+  let matchStart = -1;
+  let matchEnd = -1;
+  const take = (m, rec) => {
+    if (recurrence) return;
+    recurrence = rec;
+    matchStart = m.index;
+    matchEnd = m.index + m[0].length;
+  };
+
+  // 1) Har N kunda / N kunda bir
+  let m = /\bhar\s+(\d{1,2})\s*kun(?:da|dan|iga)?\b/iu.exec(src);
+  if (m) {
+    const every = Number(m[1]);
+    if (Number.isInteger(every) && every >= 2 && every <= 60) take(m, { kind: 'interval', every });
+  }
+  if (!recurrence) {
+    m = /\b(\d{1,2})\s*kunda\s+bir(?:ta|marta)?\b/iu.exec(src);
+    if (m) {
+      const every = Number(m[1]);
+      if (Number.isInteger(every) && every >= 2 && every <= 60) take(m, { kind: 'interval', every });
+    }
+  }
+  // 2) Har oyning N-sanasida / N-kunida / N-chi sanasida
+  if (!recurrence) {
+    m = /\bhar\s+oy(?:ning)?\s+(\d{1,2})(?:\s*[-–]?\s*(?:chi|sana\w*|kun\w*))*/iu.exec(src);
+    if (m) {
+      const day = Number(m[1]);
+      if (Number.isInteger(day) && day >= 1 && day <= 31) take(m, { kind: 'monthly', day });
+    }
+  }
+  // 3) Har dushanba, chorshanba, ...
+  if (!recurrence) {
+    const weekRx = new RegExp(
+      `\\bhar\\s+((${REMINDER_WEEKDAY_WORD}\\w*)(?:\\s*(?:,|va|hamda)\\s*${REMINDER_WEEKDAY_WORD}\\w*)*)`,
+      'iu',
+    );
+    m = weekRx.exec(src);
+    if (m) {
+      const days = [];
+      REMINDER_WEEKDAY_TOKEN_RE.lastIndex = 0;
+      let wm;
+      while ((wm = REMINDER_WEEKDAY_TOKEN_RE.exec(m[1]))) {
+        const idx = UZ_WEEKDAY_NAMES.indexOf(wm[1].toLowerCase()) + 1;
+        if (idx && !days.includes(idx)) days.push(idx);
+      }
+      if (days.length) {
+        days.sort((a, b) => a - b);
+        take(m, { kind: 'weekly', days });
+      }
+    }
+  }
+  // 4) Har kuni / kundalik
+  if (!recurrence) {
+    m = /\b(?:har\s+kun(?:i)?|kundalik)\b/iu.exec(src);
+    if (m) take(m, { kind: 'daily' });
+  }
+  if (!recurrence) return null;
+
+  // Takrorlash va vaqt iboralarini matndan olib tashlaymiz
+  let rest = `${src.slice(0, matchStart)} ${src.slice(matchEnd)}`;
+  rest = rest.replace(/\s+/g, ' ').trim();
+  rest = rest.replace(/^[\s,;:\-–—]+|[\s,;:\-–—]+$/g, '');
+  const parsedTime = extractReminderTime(rest);
+  let body = parsedTime.time ? parsedTime.text : rest;
+  body = stripReminderCommandPrefix(body);
+  body = cleanupReminderBody(body);
+  const time = parsedTime.time || null;
+  if (!body && !time) return null;
+  return { text: body, recurrence: normalizeReminderRecurrence(recurrence), time, explicit };
+}
+
 /**
  * Eslatma qaysi kunga tegishli ekanini aniqlaydi (bugun yoki kechagi catch-up).
  * `created_at` bo'lsa, eslatma yaratilishidan oldingi vaqt uchun yuborilmaydi.
+ * Takrorlanish (har kuni / hafta kunlari / har N kunda / oyning sanasi) tekshiriladi.
  */
 export function reminderOccurrence(reminder, now, catchup = REMINDER_CATCHUP_MINUTES) {
   if (!reminder || reminder.enabled === false) return null;
   const time = parseReminderTime(reminder.time);
   if (!time) return null;
+  const recurrence = normalizeReminderRecurrence(reminder.recurrence);
   const sched = hmStringToMinutes(time);
   const nowMin = hmStringToMinutes(now.time);
   const created = reminderCreatedInfo(reminder);
@@ -6146,7 +8065,11 @@ export function reminderOccurrence(reminder, now, catchup = REMINDER_CATCHUP_MIN
   // Bugungi navbat
   if (nowMin >= sched) {
     const late = nowMin - sched;
-    if (late <= catchup && !isBeforeCreation(now.date, sched)) {
+    if (
+      late <= catchup &&
+      !isBeforeCreation(now.date, sched) &&
+      reminderRecurrenceMatches(reminder, now.date, recurrence)
+    ) {
       return { occurrenceDate: now.date, scheduledTime: time, lateMinutes: late };
     }
   }
@@ -6154,7 +8077,12 @@ export function reminderOccurrence(reminder, now, catchup = REMINDER_CATCHUP_MIN
   // Kechagi navbat (yarim tundan keyingi catch-up oynasi)
   const yesterday = previousDateString(now.date);
   const lateFromYesterday = nowMin + 1440 - sched;
-  if (lateFromYesterday >= 0 && lateFromYesterday <= catchup && !isBeforeCreation(yesterday, sched)) {
+  if (
+    lateFromYesterday >= 0 &&
+    lateFromYesterday <= catchup &&
+    !isBeforeCreation(yesterday, sched) &&
+    reminderRecurrenceMatches(reminder, yesterday, recurrence)
+  ) {
     return { occurrenceDate: yesterday, scheduledTime: time, lateMinutes: lateFromYesterday };
   }
   return null;
@@ -6215,6 +8143,7 @@ export function hasPendingNightReminder(now, source = reminders, catchup = REMIN
       if (SLEEP_START_MIN < WAKE_START_MIN) occDate = cycleStartDate;
       else if (rm >= SLEEP_START_MIN) occDate = cycleStartDate;
       else occDate = addDaysToDate(cycleStartDate, 1);
+      if (!reminderRecurrenceMatches(reminder, occDate)) continue;
 
       if (reminder.lastFired === occDate) continue;
       if (occDate > now.date) return true;
@@ -6261,7 +8190,7 @@ function findReminder(chatId, id) {
   return { list, reminder: list[index], index };
 }
 
-export function addReminder(chatId, text, time) {
+export function addReminder(chatId, text, time, opts = {}) {
   const normalized = parseReminderTime(time);
   if (!normalized) return null;
   const key = dataKey(chatId);
@@ -6270,11 +8199,18 @@ export function addReminder(chatId, text, time) {
   ensureReminderIds(list);
   let id = Date.now();
   while (list.some((r) => r && String(r.id) === String(id))) id += 1;
+  const recurrence = normalizeReminderRecurrence(opts.recurrence);
+  if (recurrence.kind === 'interval' && !recurrence.anchor) {
+    recurrence.anchor = (opts.anchorDate && /^\d{4}-\d{2}-\d{2}$/.test(String(opts.anchorDate))
+      ? String(opts.anchorDate)
+      : tashkentParts(new Date()).date);
+  }
   const reminder = {
     text: String(text || 'Eslatma').slice(0, 500),
     time: normalized,
     id,
     chatId: String(chatId),
+    recurrence,
     lastFired: null,
     enabled: true,
     created_at: new Date().toISOString(),
@@ -6303,7 +8239,9 @@ export function buildReminderMessage(reminder, opts = {}) {
   lines.push('');
   lines.push(`<blockquote>📝 ${escapeHtml(reminder.text)}</blockquote>`);
   lines.push('');
-  lines.push(`🕐 <b>${escapeHtml(reminder.time)}</b> · <i>har kuni (Toshkent)</i>`);
+  lines.push(
+    `🕐 <b>${escapeHtml(reminder.time)}</b> · <i>${escapeHtml(reminderRecurrenceLabel(reminder.recurrence))} (Toshkent)</i>`,
+  );
   if (opts.lateMinutes > 1) {
     lines.push(`⚠️ <i>Kechikib yuborildi (${opts.lateMinutes} daqiqa)</i>`);
   } else if (!opts.test) {
@@ -6313,10 +8251,12 @@ export function buildReminderMessage(reminder, opts = {}) {
 }
 
 function reminderConfirmationView(reminder) {
+  const recLabel = reminderRecurrenceLabel(reminder.recurrence);
+  const recTitle = recLabel.charAt(0).toUpperCase() + recLabel.slice(1);
   const text = [
     "✅ <b>Eslatma qo'shildi!</b>",
     '',
-    `<blockquote>📝 ${escapeHtml(reminder.text)}\n⏰ Har kuni <b>${escapeHtml(reminder.time)}</b> (Toshkent)</blockquote>`,
+    `<blockquote>📝 ${escapeHtml(reminder.text)}\n🔁 ${escapeHtml(recTitle)} · ⏰ <b>${escapeHtml(reminder.time)}</b> (Toshkent)</blockquote>`,
     '',
     "⏰ Eslatma o'z vaqtida sizga yuboriladi.",
   ].join('\n');
@@ -6344,7 +8284,10 @@ export function remindersListView(chatId) {
   const lines = [`⏰ <b>BARCHA ESLATMALAR</b> · <i>${list.length} ta</i>`, ''];
   shown.forEach((r, i) => {
     const off = r.enabled === false ? ' <i>(o\'chirilgan)</i>' : '';
-    lines.push(`<b>${i + 1}.</b> 🕐 <b>${escapeHtml(r.time)}</b> — ${escapeHtml(shortText(r.text, 120))}${off}`);
+    const recLabel = reminderRecurrenceLabel(r.recurrence);
+    lines.push(
+      `<b>${i + 1}.</b> 🔁 <i>${escapeHtml(recLabel)}</i> · 🕐 <b>${escapeHtml(r.time)}</b> — ${escapeHtml(shortText(r.text, 120))}${off}`,
+    );
   });
   if (sorted.length > maxShown) lines.push(`<i>… yana ${sorted.length - maxShown} ta</i>`);
   lines.push('', "<i>🧪 — sinab ko'rish · 🗑 — o'chirish</i>");
@@ -6353,6 +8296,40 @@ export function remindersListView(chatId) {
     { text: '🗑', callback_data: `rem:del:${r.id}` },
   ]);
   return { text: lines.join('\n'), keyboard: rows };
+}
+
+/** Takrorlanuvchi eslatma buyrug'ini bajaradi: vaqt bo'lsa qo'shadi, bo'lmasa vaqt so'raydi. */
+async function applyRecurringReminderRequest(chatId, user, parsed, voiceTime = null) {
+  const body = String(parsed?.text || '').trim();
+  const time = parsed?.time || voiceTime || null;
+  if (!body && !time) {
+    await sendMessage(
+      chatId,
+      "🔁 <b>Takrorlanuvchi eslatma</b>\n\nNima haqida eslatishni yozing. Masalan:\n<code>har kuni soat 09:00 da dori ichish</code>",
+    );
+    return;
+  }
+  if (time) {
+    user.pendingReminder = null;
+    user.pendingReminderRecurrence = null;
+    user.waitingForReminderTime = false;
+    const reminder = addReminder(chatId, body || 'Eslatma', time, { recurrence: parsed.recurrence });
+    if (!reminder) {
+      await sendMessage(chatId, '❌ Eslatma yaratilmadi. Vaqtni qayta kiriting.');
+      return;
+    }
+    const view = reminderConfirmationView(reminder);
+    await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+    return;
+  }
+  user.pendingReminder = body || 'Eslatma';
+  user.pendingReminderRecurrence = parsed.recurrence;
+  user.waitingForReminderTime = true;
+  const recTitle = reminderRecurrenceLabel(parsed.recurrence);
+  await sendMessage(
+    chatId,
+    `🔁 <b>Takrorlanuvchi eslatma</b>\n\n📝 ${escapeHtml(body || 'Eslatma')}\n🔁 ${escapeHtml(recTitle)}\n\n⏰ Endi vaqtni kiriting (masalan: <code>09:00</code>):\n<i>Bekor qilish uchun /cancel</i>`,
+  );
 }
 
 /** Muddati kelgan eslatmalarni yuboradi va `lastFired` ni belgilaydi. */
@@ -6395,11 +8372,15 @@ function startReminderLoop() {
     // 2) Ertalabki xabar (06:30) va kunlik hisobot (23:00), catch-up bilan
     await processScheduledMessages(now);
 
-    // 3) Shaxsiy Telegram yozishmalarini davriy sinxronlash (faqat uyg'oq vaqtda)
+    // 3) Shaxsiy Telegram yozishmalarini davriy sinxronlash (faqat uyg'oq vaqtda).
+    //    Faol kuzatuv qoidalari bo'lsa, tezroq (TELEGRAM_WATCH_SYNC_SEC) yangilanadi.
+    const tgSyncEveryMs = hasActiveTelegramWatchRules()
+      ? Math.min(TG_SYNC_INTERVAL_MS, TG_WATCH_SYNC_INTERVAL_MS)
+      : TG_SYNC_INTERVAL_MS;
     if (
       tgSyncConfigured() &&
       !isSleepTime(now) &&
-      Date.now() - lastTgSyncAt > TG_SYNC_INTERVAL_MS
+      Date.now() - lastTgSyncAt > tgSyncEveryMs
     ) {
       try {
         const res = await syncPersonalTelegram(sst.tashkentNow(), { days: 2 });
@@ -6407,7 +8388,26 @@ function startReminderLoop() {
           console.log(`📱 Userbot: ${res.accounts} hisob, ${res.messages} yangi xabar`);
         }
       } catch (err) {
-        console.error('📱 Userbot sinxronlash xatosi:', err.message);
+        recordMonitorError('userbot_sync', err, { alert: false });
+        console.error('📱 Userbot sinxronlash xatosi:', redactSecrets(err));
+      }
+    }
+
+    // 3.5) Vaqti kelgan avtomatik media qoidalari (faqat uyg'oq vaqtda)
+    if (tgSyncConfigured() && !isSleepTime(now)) {
+      try {
+        const ruleRes = await runDueTelegramAutoRules(now);
+        if (ruleRes?.ran) {
+          console.log(
+            `🤖 Avto-qoidalar: ${ruleRes.ran} ta tekshirildi, yuborilgan media: ${ruleRes.sent}, xatolik: ${ruleRes.errors}`,
+          );
+        }
+      } catch (err) {
+        recordMonitorError('tg_auto_rule_runner', err, {
+          alert: true,
+          alertTitle: 'Avto-qoida ishida kutilmagan xato',
+        });
+        console.error('🤖 Avto-qoidalar xatosi:', redactSecrets(err));
       }
     }
 
@@ -6421,7 +8421,13 @@ function startReminderLoop() {
     if (busy) return;
     busy = true;
     check()
-      .catch((err) => console.error('Eslatma tekshiruvi xatosi:', redactSecrets(err)))
+      .catch((err) => {
+        recordMonitorError('reminder_loop', err, {
+          alert: true,
+          alertTitle: 'Eslatma/avtomatika halqasida xato',
+        });
+        console.error('Eslatma tekshiruvi xatosi:', redactSecrets(err));
+      })
       .finally(() => { busy = false; });
   }, 20000);
 }
@@ -6571,6 +8577,9 @@ async function registerBotCommands() {
       { command: 'malumot', description: "Shaxsiy ma'lumotlarim" },
       { command: 'hisobot', description: 'Kunlik hisobot 23:00 (on/off)' },
       { command: 'suhbatlar', description: 'Shaxsiy Telegram yozishmalari (7 kun)' },
+      { command: 'xavfsizlik', description: 'Xavfsizlik va barqarorlik hisoboti' },
+      { command: 'avto', description: 'Avtomatik media qoidalari' },
+      { command: 'kuzatuv', description: 'Telegram kuzatuv qoidalari' },
       { command: 'calc', description: 'Kalkulyator' },
       { command: 'translate', description: 'Tarjimon' },
       { command: 'game', description: 'Raqamni topish o\'yini' },
@@ -6589,6 +8598,9 @@ async function main() {
   }
 
   await loadState();
+  recordBotStart();
+  saveState();
+  console.log(`🚀 Ishga tushirish #${monitorState.starts} qayd etildi`);
 
   bot = new TelegramBot(TOKEN, {
     polling: {
@@ -6600,10 +8612,12 @@ async function main() {
 
   bot.on('polling_error', (error) => {
     console.error('⚠️ Polling xatosi:', error.code || '', redactSecrets(error.message));
+    recordMonitorError('polling', error, { alert: false });
   });
 
   bot.on('webhook_error', (error) => {
     console.error('⚠️ Webhook xatosi:', redactSecrets(error.message));
+    recordMonitorError('webhook', error, { alert: false });
   });
 
   registerHandlers();
@@ -6616,6 +8630,7 @@ async function main() {
     console.log(`🤖 Bot ishga tushdi: @${me.username} (${me.first_name})`);
   } catch (err) {
     console.error('❌ Bot tokenini tekshirib bo\'lmadi:', err.message);
+    recordMonitorError('telegram_getme', err, { alert: false });
   }
 
   await registerBotCommands();
@@ -6658,10 +8673,14 @@ async function main() {
 
 process.on('uncaughtException', (error) => {
   console.error('❌ Kutilmagan xatolik:', redactSecrets(error));
+  recordMonitorError('uncaught', error, { alert: true, alertTitle: 'Kutilmagan xatolik' });
+  saveState();
 });
 
 process.on('unhandledRejection', (reason) => {
   console.error('❌ Promise xatosi:', redactSecrets(reason));
+  recordMonitorError('unhandled', reason, { alert: true, alertTitle: 'Promise xatosi' });
+  saveState();
 });
 
 process.on('SIGINT', () => {

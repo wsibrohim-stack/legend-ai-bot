@@ -125,6 +125,8 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 | **Har 20 soniyada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). Yuborishda xatolik bo'lsa, keyingi urinishda qayta yuboriladi. |
 | **06:00** | 🌅 Uyg'onish: tashqi ping botni uyg'otadi, self-ping qayta ishga tushadi. |
 | **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar, **kechagi suhbatlaringiz** va **kechagi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. Ertalab 06:00–12:00 orasida birinchi «salom» yozilsa (digest hali yuborilmagan bo'lsa), bot kechagi va'dalaringiz/kelishuvlaringiz va bugungi vazifalaringizni alohida eslatadi. |
+| **09:00** | 🛡 Xavfsizlik va barqarorlik hisoboti (faqat egasi hisoblariga): uptime, xotira, holat saqlash, shifrlash, userbot sinxroni va 24 soatdagi voqealar. Kechikish oynasi: 09:00–11:00. |
+| **10:00** | 🤖 Avtomatik media qoidalari: saqlangan qoidalar bo'yicha yangi rasm/videolarni boshqa akkauntga yuboradi va natijani xabar qiladi (kechikish 180 daqiqagacha). Faol kuzatuv qoidalari bo'lsa userbot ochiq paytda tezroq (standart 120 soniyada) sinxronlanadi. |
 | **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar, **bugungi suhbatlaringiz** va **bugungi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
 | **23:00–06:00** | 😴 Uyqu rejimi: self-ping to'xtaydi, bot va Render uxlaydi. Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi (eslatma yuborilgach uxlaydi). |
 
@@ -189,12 +191,62 @@ topib boshqa akkauntingizga yo'naltirish (matn yoki **ovozli xabar** orqali):
   bo'lishi kerak. `TELEGRAM_AUTOMATION_SCAN_LIMIT` (standart `400`) — manba bo'yicha
   ko'riladigan eng so'nggi xabarlar soni.
 
+## 🤖 Avtomatik media qoidalari va kuzatuv
+
+Bir marta aytilgan qoida saqlanadi va har kuni o'zi bajariladi (matn yoki **ovozli xabar**):
+
+> «Saqlangan xabarlardan PUBG ga oid yangi rasmlarni 2-chi akkauntimga avtomatik yubor»
+
+- **Avto-media qoidasi:** saqlashdan oldin tasdiqlash ko'rsatiladi (**✅ Saqlash** / **❌ Bekor qilish**).
+  Har kuni bot uyg'oq vaqtida (standart **10:00**, kechikish oynasi 180 daqiqagacha) ulangan
+  akkauntning «Saqlangan xabarlari»dan kalit so'zga mos **yangi** rasm/videolarni topib
+  boshqa akkauntga yuboradi. Avval yuborilgan media ID'lari eslab qolinadi — takror yuborilmaydi.
+  Natija har safar hisobot qilinadi (yuborildi / yangi media yo'q / xatolik). Xatolik bo'lsa
+  kuniga 3 martagacha, 5 daqiqa tanaffus bilan qayta urinadi. Bir hisobda ko'pi bilan 10 ta qoida.
+  Boshqarish: `/avto`, `/avto o'chir N`, `/avto off N`, `/avto on N` (yoki ro'yxatdagi tugmalar).
+- **Kuzatuv qoidalari:** kelayotgan shaxsiy Telegram xabarlari orasidan kalit so'z yoki shaxs
+  bo'yicha darhol ogohlantiradi:
+  - «PUBG haqida yangi xabar kelsa menga xabar ber» — kalit so'z xabar matnida qidiriladi;
+  - «Aziz yozsa menga xabar ber» — yuboruvchi ismi/username'i bo'yicha.
+  Faqat qoida yaratilgandan keyingi **kiruvchi** xabarlar (o'z xabarlaringiz emas), oxirgi
+  24 soat ichida kelganlari ko'riladi; har bir xabar bir marta ogohlantiriladi (takror yo'q).
+  Bitta qoida uchun bir sinxronda ko'pi bilan 5 ta, umumiy 10 ta ogohlantirish yuboriladi;
+  qolganlari keyingi sinxronda yetkaziladi. Faol kuzatuv bo'lsa userbot sinxroni
+  tezlashtiriladi (`TELEGRAM_WATCH_SEC`, standart `120` soniya). Bir hisobda ko'pi bilan 20 ta qoida.
+  Boshqarish: `/kuzatuv`, `/kuzatuv o'chir N`, `/kuzatuv off N`, `/kuzatuv on N`.
+- Ikkala tur ham faqat **egasi hisoblari** tomonidan yaratiladi va faqat o'z ulangan
+  akkauntlaringiz o'rtasida/uchun ishlaydi; niyat tuzilmaviy parser orqali aniqlanadi.
+- Muhit: `TELEGRAM_AUTO_RULE_TIME` (standart `10:00`), `TELEGRAM_AUTO_RULE_CATCHUP_MINUTES`
+  (standart `180`), `TELEGRAM_WATCH_SEC` (standart `120`).
+
+## 🛡 Xavfsizlik va barqarorlik monitoringi
+
+- Bot muhim voqealarni `monitorState`/`secEvents` (7 kun, 200 tagacha) da qayd etadi:
+  qayta ishga tushish, kirish bloklanishi (brute-force), begona hisobning admin/media/qoida
+  amallariga urinishi, noto'g'ri admin paroli, holat saqlash va userbot sinxronlash xatolari,
+  avto-qoida natijalari, kuzatuv ogohlantirishlari, kutilmagan xatolar.
+- Yuqori xavfli hodisalar (masalan, kirish bloklanishi yoki begona urinish) yuz berganda
+  egasiga **darhol ogohlantirish** yuboriladi (bir xil turdagi ogohlantirishlar 10 daqiqada
+  bir marta — spam bo'lmasligi uchun).
+- Har kuni **09:00** (Toshkent) da egasiga «🛡 Xavfsizlik va barqarorlik hisoboti» yuboriladi:
+  holat, uptime, xotira, holatni saqlash holati, shifrlash (AES-256-GCM), userbot sinxroni va
+  24 soatdagi voqealar/xatolar. Kechikish oynasi 120 daqiqagacha
+  (`SECURITY_REPORT_TIME`, `SECURITY_REPORT_CATCHUP_MINUTES`).
+- `/xavfsizlik` — hisobotni hoziroq olish (faqat egasi hisoblari).
+
 ## ⏰ Eslatmalar
 
 - `/reminder matn` → vaqtni kiriting (`14:30`, `1430` yoki `14.30`) — har kuni shu vaqtda eslatma keladi.
 - `/reminders` — barcha eslatmalar ro'yxati; har birida **🧪 sinash** va **🗑 o'chirish** tugmalari bor.
 - Yaratilgandan keyin tasdiq xabarida ham **🧪 Hozir sinash** va **🗑 O'chirish** tugmalari chiqadi.
 - Eslatma yuborilganda «✅ Qabul qildim» tugmasi bilan chiroyli xabar keladi.
+- **Takrorlanuvchi eslatmalar:** matn yoki ovoz orqali ayting:
+  - «har kuni soat 09:00 da dori ichish» → har kuni;
+  - «har dushanba, chorshanba soat 10:00 da yig'ilish» → hafta kunlari;
+  - «har 2 kunda soat 08:30 da hisobot yuborish» → har N kunda;
+  - «har oyning 1-sanasida soat 12:00 da to'lov qilish» → oyning sanasi (31-sana qisqa oyda
+    oxirgi kunga tushadi).
+  Vaqt aytilmasa, bot soatni so'raydi. `/reminder` va ro'yxatda takrorlanish ko'rsatiladi.
 - Eslatma matni va vaqti tekshiriladi; mavjud eslatmalar `lastFired` orqali kuniga bir marta yuboriladi (takror yuborilmaydi).
 - Kechikish oynasi (standart 60 daqiqa): bot vaqtincha o'chib qolgan bo'lsa ham, eslatma o'tkazib yuborilmaydi. Yarim tundan keyingi kechikish ham to'g'ri hisoblanadi (masalan, 23:55 eslatmasi 00:10 da yuborilishi mumkin).
 - **Tunda eslatma:** uyqu rejimida (23:00–06:00) rejalashtirilgan eslatma bo'lsa, bot o'sha tun uyg'oq qoladi va eslatmani o'z vaqtida yuboradi; eslatma chiqqach yana uxlaydi.
@@ -244,6 +296,11 @@ topib boshqa akkauntingizga yo'naltirish (matn yoki **ovozli xabar** orqali):
 | `TELEGRAM_MESSAGES_PER_DIALOG` | Bir suhbatdan olinadigan eng so'nggi xabarlar soni (standart `400`) |
 | `TELEGRAM_GROUP_MESSAGES_PER_DAY` | Guruh uchun kunlik saqlanadigan xabarlar chegarasi (standart `80`); shaxsiy chatlar `400` |
 | `TELEGRAM_SYNC_INTERVAL_SEC` | Userbot sinxronlash oralig'i, soniyada (standart `900` = 15 daqiqa) |
+| `TELEGRAM_WATCH_SEC` | Faol kuzatuv qoidalari bo'lsa userbot sinxronlash oralig'i, soniyada (standart `120`) |
+| `TELEGRAM_AUTO_RULE_TIME` | Avtomatik media qoidalari ishlaydigan vaqt (standart `10:00`) |
+| `TELEGRAM_AUTO_RULE_CATCHUP_MINUTES` | Avto-qoidalar kechikish oynasi, daqiqada (standart `180`, maks. `240`) |
+| `SECURITY_REPORT_TIME` | Kunlik xavfsizlik/barqarorlik hisoboti vaqti (standart `09:00`) |
+| `SECURITY_REPORT_CATCHUP_MINUTES` | Xavfsizlik hisoboti kechikish oynasi, daqiqada (standart `120`, maks. `240`) |
 | `TELEGRAM_AUTOMATION_MAX_MEDIA` | Bitta media yuborish buyrug'ida maks. media soni (`1`–`50`, standart `30`) |
 | `TELEGRAM_AUTOMATION_SCAN_LIMIT` | Media qidirishda ko'riladigan eng so'nggi xabarlar soni (`50`–`1000`, standart `400`) |
 | `ADMIN_SETTINGS_TRIGGER` | Yashirin admin sozlamalari so'zi (standart `admin917`; boshqa parol sifatida tanlanmaydi; faqat egasi hisoblariga ishlaydi) |
@@ -330,7 +387,10 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Parollar: `/parollar` (seyf menyusi; qo'shish tugmalar orqali)
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
 - Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
-- Eslatmalar: `/reminder [matn]`, `/reminders`
+- Eslatmalar: `/reminder [matn]`, `/reminders` (takrorlanuvchi eslatmalar uchun «har kuni / har hafta / har N kunda / har oyning N-sanasida»)
+- Xavfsizlik: `/xavfsizlik` (kunlik 09:00 hisoboti va darhol ogohlantirishlar)
+- Avtomatik media: `/avto`, `/avto o'chir N`, `/avto off N`, `/avto on N` («...avtomatik yubor» qoidasi)
+- Telegram kuzatuv: `/kuzatuv`, `/kuzatuv o'chir N`, `/kuzatuv off N`, `/kuzatuv on N`
 - Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)
 - Shaxsiy Telegram: `/suhbatlar [bugun|kecha|YYYY-MM-DD] [ism]` (userbot yozishmalarining to'liq matni, 7 kun)
 - Media avtomatikasi: «Saqlangan xabarlardan PUBG ga oid barcha rasmlarni topib 2-chi akkauntimga yubor» (matn yoki ovoz; ro'yxatni tasdiqlash tugmasi bilan)
