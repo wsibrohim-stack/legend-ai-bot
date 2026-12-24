@@ -110,8 +110,8 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 | --- | --- |
 | **Har 20 soniyada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). Yuborishda xatolik bo'lsa, keyingi urinishda qayta yuboriladi. |
 | **06:00** | 🌅 Uyg'onish: tashqi ping botni uyg'otadi, self-ping qayta ishga tushadi. |
-| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar va **kechagi suhbatlaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. |
-| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar va **bugungi suhbatlaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
+| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar, **kechagi suhbatlaringiz** va **kechagi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. Ertalab 06:00–12:00 orasida birinchi «salom» yozilsa (digest hali yuborilmagan bo'lsa), bot kechagi va'dalaringiz/kelishuvlaringiz va bugungi vazifalaringizni alohida eslatadi. |
+| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar, **bugungi suhbatlaringiz** va **bugungi shaxsiy Telegram yozishmalaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
 | **23:00–06:00** | 😴 Uyqu rejimi: self-ping to'xtaydi, bot va Render uxlaydi. Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi (eslatma yuborilgach uxlaydi). |
 
 Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
@@ -127,9 +127,25 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
   mazmuni (2–5 punkt) ko'rsatiladi. Mazmun AI orqali tayyorlanadi; AI kaliti bo'lmasa
   foydalanuvchi xabarlari ro'yxati beriladi.
 - Seyf/parol va admin parol kiritish bosqichlari suhbat tarixiga yozilmaydi.
-- Shaxsiy Telegram chatlar (botdan tashqari) bo'yicha hisobot uchun MTProto userbot
-  kerak: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` va hisob sessiyalari (my.telegram.org
-  orqali) hali sozlanmagan — ular qo'shilgach bu blok kengaytiriladi.
+- **Shaxsiy Telegram yozishmalari (userbot):** botdan tashqari, hisoblaringizning shaxsiy
+  chatlari va guruhlaridagi yozishmalar MTProto (`teleproto`) orqali olinadi. Har bir hisob
+  uchun alohida sessiya ishlatiladi (`TELEGRAM_SESSION_1`, `TELEGRAM_SESSION_2`, ...).
+  - **23:00 hisobotida** — «📱 Bugungi Telegram yozishmalaringiz» (kimlar bilan nima
+    yozilgani, kelishuvlar/va'dalar, topshiriqlar).
+  - **06:30 digestida** — «📱 Kechagi Telegram yozishmalaringiz».
+  - **Ertalabki «salom»** (06:00–12:00 orasida birinchi marta, digest hali yuborilmagan
+    bo'lsa) — kecha bergan va'dalaringiz/kelishuvlaringiz («hop», «mayli», «boraman», ...)
+    va bugungi vazifalaringiz alohida xabar sifatida.
+  - Eski yozuvlar **7 kun** saqlanadi (`tgLog` holatda, holat saqlash joyida), so'ng
+    avtomatik o'chiriladi. Botlar, kanallar va «Saqlangan xabarlar» hisobga olinmaydi.
+  - Bot faqat uyg'oq vaqtda (06:00–23:00) va hisobot/digest oldidan sinxronlaydi;
+    tunda userbot ulanmaydi (Railway uxlash rejimini buzmaslik uchun).
+  - Bot sessiyalarning o'zini ko'rsatmaydi/log qilmaydi — ular faqat env'da turadi.
+    ⚠️ `tgLog` shaxsiy yozishmalarni holat faylida ochiq (shifrlanmagan) saqlaydi;
+    `GH_STATE_TOKEN` sozlangan bo'lsa, repo xususiy bo'lishi shart.
+  - **To'liq matn:** `/suhbatlar` (bugun), `/suhbatlar kecha`, `/suhbatlar 2026-12-23`
+    yoki `/suhbatlar kecha Aziz` (ism bo'yicha filtr). 7 kundan eski sana bo'lsa
+    topilmaydi. Har bir xabar «vaqt · kim · matn» ko'rinishida bo'laklarga bo'lib yuboriladi.
 
 ## ⏰ Eslatmalar
 
@@ -179,6 +195,13 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `VOICE_INTENT_MAX_TOKENS` | Niyatni aniqlash javobi uchun maks. tokenlar (standart `220`) |
 | `VOICE_INTENT_FALLBACK_MODELS` | Asosiy model limitga urilsa ishlatiladigan zaxira model(lar), vergul bilan (Groq'da standart `openai/gpt-oss-120b`; bo'sh qoldirib o'chirish mumkin) |
 | `OPENAI_MAX_TOKENS` | AI chat javobi uchun maks. tokenlar (standart `600`) |
+| `TELEGRAM_API_ID` | Shaxsiy Telegram userbot uchun API ID (my.telegram.org/apps dan) |
+| `TELEGRAM_API_HASH` | Userbot API hash (maxfiy — env'da saqlang) |
+| `TELEGRAM_SESSION_1`, `TELEGRAM_SESSION_2`, ... | Har bir hisobning MTProto sessiyasi (`StringSession` satri; maxfiy — env'da saqlang). `TELEGRAM_SESSIONS` vergul bilan ham berilishi mumkin |
+| `TELEGRAM_DIALOG_LIMIT` | Userbot sinxronlaydigan eng so'nggi suhbatlar soni (standart `150`) |
+| `TELEGRAM_MESSAGES_PER_DIALOG` | Bir suhbatdan olinadigan eng so'nggi xabarlar soni (standart `400`) |
+| `TELEGRAM_GROUP_MESSAGES_PER_DAY` | Guruh uchun kunlik saqlanadigan xabarlar chegarasi (standart `80`); shaxsiy chatlar `400` |
+| `TELEGRAM_SYNC_INTERVAL_SEC` | Userbot sinxronlash oralig'i, soniyada (standart `900` = 15 daqiqa) |
 | `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
 | `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
@@ -264,4 +287,5 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
 - Eslatmalar: `/reminder [matn]`, `/reminders`
 - Obuna: `/digest [on|off]`, `/hisobot [on|off]` (`/report`)
+- Shaxsiy Telegram: `/suhbatlar [bugun|kecha|YYYY-MM-DD] [ism]` (userbot yozishmalarining to'liq matni, 7 kun)
 - Boshqa: `/calc`, `/translate`, `/random`, `/password`, `/game`, `/stats`, `/logout`, `/help`

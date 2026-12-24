@@ -139,6 +139,40 @@ const OPENAI_MAX_TOKENS = Math.max(
 );
 const MAX_VOICE_BYTES = 20 * 1024 * 1024;
 
+// Shaxsiy Telegram userbot (MTProto / teleproto): ikkala hisob yozishmalarini
+// kunlik hisobot va ertalabki xabarga qo'shish uchun. Sessiyalar faqat env'da
+// (Railway Variables) saqlanadi, repo yoki holat fayliga yozilmaydi.
+const TELEGRAM_API_ID = (process.env.TELEGRAM_API_ID || '').trim();
+const TELEGRAM_API_HASH = (process.env.TELEGRAM_API_HASH || '').trim();
+const TELEGRAM_SESSIONS = (() => {
+  const list = [];
+  for (let i = 1; i <= 5; i += 1) {
+    const v = (process.env[`TELEGRAM_SESSION_${i}`] || '').trim();
+    if (v) list.push(v);
+  }
+  for (const extra of String(process.env.TELEGRAM_SESSIONS || '').split(/[\r\n,]+/)) {
+    const v = extra.trim();
+    if (v && !list.includes(v)) list.push(v);
+  }
+  return list;
+})();
+const TG_RETENTION_DAYS = 7;
+const TG_DIALOG_LIMIT = Math.max(
+  10,
+  Number(process.env.TELEGRAM_DIALOG_LIMIT || 150) || 150,
+);
+const TG_MESSAGES_PER_DIALOG = Math.max(
+  20,
+  Number(process.env.TELEGRAM_MESSAGES_PER_DIALOG || 400) || 400,
+);
+const TG_SYNC_INTERVAL_MS =
+  Math.max(60, Number(process.env.TELEGRAM_SYNC_INTERVAL_SEC || 900) || 900) * 1000;
+export function tgSyncConfigured() {
+  return Boolean(
+    /^\d+$/.test(TELEGRAM_API_ID) && TELEGRAM_API_HASH && TELEGRAM_SESSIONS.length > 0,
+  );
+}
+
 const DATA_FILE = path.join(__dirname, 'bot-data.json');
 
 // ---------------------------------------------------------------------------
@@ -232,6 +266,11 @@ const digestLog = {};
 // Suhbat tarixi (oxirgi 7 kun): hisobotda «Kechagi/Bugungi suhbatlaringiz» bloki uchun.
 // { [key]: [{ role: 'user'|'assistant', text, date: 'YYYY-MM-DD', ts }] }
 const chatLog = {};
+// Shaxsiy Telegram yozishmalari (userbot orqali, oxirgi 7 kun):
+// { 'YYYY-MM-DD': { [accountKey]: { [peerKey]: { title, username, type, messages: [{ id, out, sender, ts, time, text }] } } } }
+const tgLog = {};
+// Ertalabki birinchi «salom» javobi qaysi kuni yuborilgani: { [key]: 'YYYY-MM-DD' }
+const morningGreet = {};
 // Rejalashtirilgan xabarlar oxirgi marta qaysi kuni yuborilgani:
 // { morning: 'YYYY-MM-DD', report: 'YYYY-MM-DD' }
 const scheduledLast = {};
@@ -306,7 +345,19 @@ function personalText(chatId) {
 
 function collectState() {
   const personal = db.prepare('SELECT chat_id, name, value FROM personal ORDER BY rowid').all();
-  const state = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, personal, chatLog };
+  const state = {
+    todos,
+    notes,
+    reminders,
+    passwords,
+    subscribers,
+    digestLog,
+    scheduledLast,
+    personal,
+    chatLog,
+    tgLog,
+    morningGreet,
+  };
   if (authSettings.passwordHash) state.authSettings = { ...authSettings };
   return state;
 }
@@ -320,6 +371,8 @@ function applyState(raw) {
     ['subscribers', subscribers],
     ['digestLog', digestLog],
     ['chatLog', chatLog],
+    ['tgLog', tgLog],
+    ['morningGreet', morningGreet],
   ]) {
     const saved = raw && raw[name];
     if (saved && typeof saved === 'object') {
@@ -474,6 +527,7 @@ export async function loadState() {
   }
   if (raw) applyState(raw);
   const authChanged = normalizeAuthSettings();
+  if (pruneTgLog() || pruneChatLog()) await saveStateNow();
   seedSubscribersFromEnv();
   if (authChanged || encryptOldPasswords()) await saveStateNow();
   console.log('💾 Saqlangan ma\'lumotlar yuklandi');
@@ -502,7 +556,18 @@ export async function saveStateNow() {
   await saveRemoteState();
 }
 
-export const store = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, chatLog };
+export const store = {
+  todos,
+  notes,
+  reminders,
+  passwords,
+  subscribers,
+  digestLog,
+  scheduledLast,
+  chatLog,
+  tgLog,
+  morningGreet,
+};
 
 // Obunachilar ro'yxatini Render env'iga avtomatik yozish (qayta ishga tushganda yo'qolmasligi uchun)
 let subscriberSyncTimer = null;
@@ -2077,6 +2142,529 @@ export async function buildChatSummary(chatId, dateIso) {
   return userLines.join('\n');
 }
 
+// ---------------------------------------------------------------------------
+// Shaxsiy Telegram yozishmalari (MTProto userbot) — oxirgi 7 kun, hisobot uchun
+// ---------------------------------------------------------------------------
+const PERSONAL_TG_SUMMARY_PROMPT =
+  "Quyida foydalanuvchining shaxsiy Telegram yozishmalari (bir kunga tegishli, foydalanuvchining hisoblaridan) berilgan. " +
+  "Ular asosida o'zbek tilida qisqa hisobot tayyorla: foydalanuvchi kimlar bilan yozishgan va nima haqida gaplashilgan. " +
+  "Har bir muhim odam yoki guruh uchun alohida punkt: «• Ism: ...». Muhim kelishuvlar, va'dalar (masalan «hop», «mayli», «ertaga» kabi gaplar), topshiriqlar va sanalarni albatta eslatib o't. " +
+  "3-8 ta punkt, sarlavhasiz va ortiqcha izohlarsiz, har biri «• » bilan boshlansin. Sonlar, vaqt va sanalarni raqam bilan yozing. " +
+  "Faqat berilgan matnga tayan, o'zingdan ma'lumot qo'shma. Muhim narsa bo'lmasa ham eng asosiy mavzuni qisqa yoz.";
+const PERSONAL_TG_PROMISES_PROMPT =
+  "Quyida foydalanuvchining kecha yozgan gaplari (shaxsiy Telegram yozishmalari va bot bilan suhbati) berilgan. " +
+  "Ulardan bugunga tegishli va'dalar, kelishuvlar, «hop»/«mayli»/«kelishdik» javoblari va rejalashtirilgan ishlarni ajratib ber. " +
+  "Har birini «• » bilan boshlangan qisqa punkt qilib yoz (0-6 ta). Faqat aniq ko'rinib turgan majburiyat yoki rejalarni ol, taxmin qilma. " +
+  "Agar va'da yoki kelishuv bo'lmasa, hech narsa yozma. Sonlar va vaqtlar raqamda bo'lsin.";
+const TG_MESSAGE_MAX = 1000;
+// Shaxsiy chatlar to'liqroq, guruhlar esa qisqaroq saqlanadi (holat hajmi o'smasligi uchun)
+const TG_PRIVATE_MESSAGES_PER_DAY_PEER = 400;
+const TG_GROUP_MESSAGES_PER_DAY_PEER = Math.max(
+  10,
+  Number(process.env.TELEGRAM_GROUP_MESSAGES_PER_DAY || 80) || 80,
+);
+
+const tgClip = (value, max = 200) => {
+  const s = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+};
+
+function tgDayStartMs(dateIso) {
+  const [y, m, d] = String(dateIso).split('-').map(Number);
+  return Date.UTC(y, (m || 1) - 1, d || 1) - 5 * 3600 * 1000; // Toshkent = UTC+5
+}
+
+function toUnixMs(value) {
+  if (!value) return 0;
+  if (value instanceof Date) return value.getTime();
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n > 1e12 ? n : n * 1000;
+}
+
+/**
+ * Userbotdan olingan yozishmalarni tgLog'ga qo'shadi (dublikatlarni olib tashlaydi).
+ * threads: [{ peerId, title, username, type: 'private'|'group', messages: [{ id, out, sender, ts (soniya yoki ms), text }] }]
+ */
+export function mergeTgFetched(accountKey, threads) {
+  const acc = String(accountKey || '').trim();
+  if (!acc || !Array.isArray(threads)) return 0;
+  let added = 0;
+  const touched = new Map(); // "day|acc|peer" -> entry
+  for (const th of threads) {
+    if (!th) continue;
+    const peerId = String(th.peerId ?? '').trim();
+    if (!peerId) continue;
+    const meta = {
+      title: tgClip(th.title || "Noma'lum", 120),
+      username: th.username ? String(th.username).replace(/^@/, '').slice(0, 60) : '',
+      type: th.type === 'group' ? 'group' : 'private',
+    };
+    for (const m of th.messages || []) {
+      if (!m) continue;
+      const tsMs = toUnixMs(m.ts ?? m.date);
+      if (!tsMs) continue;
+      const tsSec = Math.floor(tsMs / 1000);
+      const parts = tashkentParts(new Date(tsSec * 1000));
+      const dayKey = parts.date;
+      const text = String(m.text ?? '').replace(/\s+/g, ' ').trim().slice(0, TG_MESSAGE_MAX);
+      if (!text) continue;
+      if (!tgLog[dayKey]) tgLog[dayKey] = {};
+      if (!tgLog[dayKey][acc]) tgLog[dayKey][acc] = {};
+      if (!tgLog[dayKey][acc][peerId]) {
+        tgLog[dayKey][acc][peerId] = { ...meta, messages: [] };
+      }
+      const entry = tgLog[dayKey][acc][peerId];
+      entry.title = meta.title || entry.title;
+      if (meta.username) entry.username = meta.username;
+      entry.type = meta.type;
+      const mid = m.id !== undefined && m.id !== null ? String(m.id) : `${tsSec}:${text.slice(0, 24)}`;
+      if (entry.messages.some((x) => x && String(x.id) === mid)) continue;
+      entry.messages.push({
+        id: m.id ?? mid,
+        out: Boolean(m.out),
+        sender: tgClip(m.sender || '', 80),
+        ts: tsSec,
+        time: parts.time,
+        text,
+      });
+      touched.set(`${dayKey}|${acc}|${peerId}`, entry);
+      added += 1;
+    }
+  }
+  for (const entry of touched.values()) {
+    entry.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const max = entry.type === 'group' ? TG_GROUP_MESSAGES_PER_DAY_PEER : TG_PRIVATE_MESSAGES_PER_DAY_PEER;
+    if (entry.messages.length > max) {
+      entry.messages.splice(0, entry.messages.length - max);
+    }
+  }
+  return added;
+}
+
+/** tgLog'dan 7 kundan eski yozuvlarni o'chiradi. */
+export function pruneTgLog(nowInfo = null) {
+  const now = nowInfo && nowInfo.iso ? nowInfo : sst.tashkentNow();
+  const cutoff = sst.addDays(now, -(TG_RETENTION_DAYS - 1)).iso;
+  let removed = 0;
+  for (const dayKey of Object.keys(tgLog)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dayKey) || dayKey < cutoff || dayKey > now.iso) {
+      delete tgLog[dayKey];
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+/** Berilgan kundagi barcha suhbat mavzulari (ikkala hisob bo'yicha). */
+export function collectTgThreads(dateIso, source = tgLog) {
+  const day = source?.[dateIso];
+  if (!day || typeof day !== 'object') return [];
+  const threads = [];
+  for (const [account, peers] of Object.entries(day)) {
+    if (!peers || typeof peers !== 'object') continue;
+    for (const [peerId, th] of Object.entries(peers)) {
+      if (!th || !Array.isArray(th.messages) || !th.messages.length) continue;
+      threads.push({
+        account,
+        peerId,
+        title: th.title || "Noma'lum",
+        username: th.username || '',
+        type: th.type === 'group' ? 'group' : 'private',
+        messages: th.messages.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)),
+      });
+    }
+  }
+  threads.sort(
+    (a, b) =>
+      (a.messages[0]?.ts || 0) - (b.messages[0]?.ts || 0) ||
+      String(a.title).localeCompare(String(b.title)),
+  );
+  return threads;
+}
+
+function buildTgTranscript(threads) {
+  const lines = [];
+  for (const th of threads) {
+    lines.push(
+      `=== ${th.account} | ${th.type === 'private' ? 'shaxsiy' : 'guruh'}: ${th.title}` +
+        `${th.username ? ` (@${th.username})` : ''} (${th.messages.length} ta xabar) ===`,
+    );
+    const msgs = th.messages;
+    const picked =
+      msgs.length <= 14 ? msgs : msgs.slice(0, 3).concat([null], msgs.slice(-10));
+    for (const m of picked) {
+      if (!m) {
+        lines.push('…');
+        continue;
+      }
+      const who = m.out ? 'Foydalanuvchi' : th.type === 'group' ? m.sender || 'A’zo' : th.title;
+      lines.push(`${m.time || ''} ${who}: ${tgClip(m.text, 220)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function buildFallbackTgSummary(threads) {
+  const multiAccount = new Set(threads.map((t) => t.account)).size > 1;
+  const lines = [];
+  for (const th of threads.slice(0, 12)) {
+    const msgs = th.messages;
+    const last = msgs[msgs.length - 1];
+    const mine = msgs.filter((m) => m.out).length;
+    const who = last?.out ? 'Siz' : last?.sender || 'Ular';
+    const acc = multiAccount ? ` [${th.account}]` : '';
+    lines.push(
+      `• ${th.title}${th.username ? ` (@${th.username})` : ''}${acc} — ${msgs.length} ta xabar (sizdan ${mine} ta); oxirgi yozgan ${who}: «${tgClip(last?.text || '', 120)}»`,
+    );
+  }
+  if (threads.length > 12) lines.push(`• … va yana ${threads.length - 12} ta suhbat`);
+  return normalizeUzbekNumbers(lines.join('\n')).slice(0, 1600);
+}
+
+/** Kungi shaxsiy Telegram yozishmalari bo'yicha qisqa AI hisoboti (AI bo'lmasa ro'yxat). */
+export async function buildPersonalTelegramSummary(dateIso, source = tgLog) {
+  const threads = collectTgThreads(dateIso, source);
+  if (!threads.length) return '';
+  const transcript = buildTgTranscript(threads).slice(0, 12000);
+  const messages = [
+    { role: 'system', content: PERSONAL_TG_SUMMARY_PROMPT },
+    { role: 'user', content: transcript },
+  ];
+  let summary = null;
+  // Shaxsiy yozishmalar faqat ishonchli API'ga (OpenAI/Groq yoki Qwen) yuboriladi.
+  if (OPENAI_API_KEY) summary = await callOpenAI(messages);
+  if (!summary && QWEN_API_KEY) summary = await callQwen(messages);
+  if (summary) {
+    return normalizeUzbekNumbers(String(summary).trim())
+      .replace(/\n{3,}/g, '\n\n')
+      .slice(0, 1800);
+  }
+  return buildFallbackTgSummary(threads);
+}
+
+/** Shaxsiy Telegram yozishmalarining to'liq matni (7 kun ichida; ixtiyoriy filtr bilan). */
+export function formatPersonalTelegramFullText(
+  dateIso,
+  { filter = '', source = tgLog } = {},
+) {
+  let threads = collectTgThreads(dateIso, source);
+  const q = String(filter || '').trim().toLowerCase();
+  if (q) {
+    threads = threads.filter((th) =>
+      [th.title, th.username, th.account, ...th.messages.map((m) => m.text)]
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+    );
+  }
+  if (!threads.length) {
+    return q
+      ? `🔍 «${escapeHtml(q)}» bo'yicha ${escapeHtml(dateIso)} kuni shaxsiy Telegram yozishmalari topilmadi.`
+      : `📱 ${escapeHtml(dateIso)} kuni shaxsiy Telegram yozishmalari topilmadi.`;
+  }
+  const lines = [
+    '📱 <b>Shaxsiy Telegram yozishmalari</b>',
+    `📅 <i>${escapeHtml(dateIso)}</i>`,
+    '',
+  ];
+  for (const th of threads) {
+    lines.push(`👤 <b>${escapeHtml(th.title)}</b>${th.username ? ` <i>(@${escapeHtml(th.username)})</i>` : ''} · <code>${escapeHtml(th.account)}</code> · ${th.messages.length} ta xabar`);
+    for (const m of th.messages) {
+      const who = m.out ? 'Siz' : m.sender || (th.type === 'group' ? 'A’zo' : 'Ular');
+      lines.push(
+        `<code>${escapeHtml(m.time || '--:--')}</code> <b>${escapeHtml(who)}:</b> ${escapeHtml(m.text)}`,
+      );
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}
+
+/** Matnni Telegram xabar chegarasiga (4096) sig'adigan bo'laklarga ajratadi. */
+export function splitTgTextChunks(text, max = 3800) {
+  const chunks = [];
+  let current = '';
+  const flush = () => {
+    if (current) {
+      chunks.push(current);
+      current = '';
+    }
+  };
+  for (const rawLine of String(text || '').split('\n')) {
+    let line = rawLine;
+    while (line.length > max) {
+      flush();
+      chunks.push(line.slice(0, max));
+      line = line.slice(max);
+    }
+    if (current && current.length + 1 + line.length > max) flush();
+    current = current ? `${current}\n${line}` : line;
+  }
+  flush();
+  return chunks;
+}
+
+/** Foydalanuvchining kecha yozgan va'dalari/kelishuvlarini ajratib oladi (AI yoki regex). */
+export async function buildYesterdayPromises(chatId, yesterdayIso) {
+  const sources = [];
+  const seen = new Set();
+  const add = (who, text) => {
+    const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (!value || value.startsWith('/') || seen.has(value)) return;
+    seen.add(value);
+    sources.push({ who: tgClip(who, 50), text: value });
+  };
+  for (const e of getChatLogForDate(chatId, yesterdayIso)) {
+    if (e && e.role === 'user') add('Bot suhbati', e.text);
+  }
+  for (const th of collectTgThreads(yesterdayIso)) {
+    for (const m of th.messages) {
+      if (m && m.out) add(th.title, m.text);
+    }
+  }
+  if (!sources.length && tgSyncConfigured()) {
+    try {
+      await syncPersonalTelegram(sst.tashkentNow(), { days: 2, maxAgeMs: 240000 });
+    } catch {
+      // sinxronlash xatosi va'dalarni regex bilan davom ettiradi
+    }
+    for (const th of collectTgThreads(yesterdayIso)) {
+      for (const m of th.messages) {
+        if (m && m.out) add(th.title, m.text);
+      }
+    }
+  }
+  if (!sources.length) return [];
+
+  const transcript = sources
+    .slice(-150)
+    .map((s) => `${s.who}: ${tgClip(s.text, 200)}`)
+    .join('\n')
+    .slice(-7000);
+  const messages = [
+    { role: 'system', content: PERSONAL_TG_PROMISES_PROMPT },
+    { role: 'user', content: transcript },
+  ];
+  let aiText = null;
+  if (OPENAI_API_KEY) aiText = await callOpenAI(messages);
+  if (!aiText && QWEN_API_KEY) aiText = await callQwen(messages);
+  if (aiText) {
+    const items = String(aiText)
+      .split(/\r?\n/)
+      .map((ln) => ln.replace(/^\s*(?:[•\-*]|\d+[.)])\s*/, '').trim())
+      .filter((ln) => ln && ln.length >= 3 && !/^yo['’ʻ]?q$/i.test(ln));
+    if (items.length) {
+      return items
+        .slice(0, 6)
+        .map((ln) => normalizeUzbekNumbers(tgClip(ln, 180)));
+    }
+  }
+
+  // Zaxira: oddiy regex orqali va'da/kelishuv gaplarini ajratish
+  const PROMISE_RE =
+    /(?<![\p{L}])(hop|xo['’ʻ]p|mayli|kelishdik|kelishamiz|va['’ʻ]da|bajaram|qilaman|boraman|kelaman|ichaman|uchrashamiz|ko['’ʻ]rishamiz|yozaman|yuboraman|olaman|to['’ʻ]layman|boshlayman|tugataman)(?![\p{L}])|so['’ʻ]z ber|\bertaga\b/iu;
+  const QUESTION_RE =
+    /\b(bormi|qanday|qanaqa|nima|nega|qachon|qayerda|qaysi|kerakmi|kera(k|kmi)|mumkinmi)\b/iu;
+  const promises = [];
+  for (const s of sources) {
+    const text = s.text;
+    if (text.endsWith('?') || QUESTION_RE.test(text)) continue;
+    if (!PROMISE_RE.test(text)) continue;
+    promises.push(normalizeUzbekNumbers(tgClip(text, 170)));
+    if (promises.length >= 6) break;
+  }
+  return promises;
+}
+
+/** Ertalabki «salom» javobi uchun matn (kecha va'dalari + bugungi vazifalar). */
+export function formatMorningGreeting({ promises = [], pendingTodos = [], name = '' } = {}) {
+  const lines = [`🌅 <b>Xayrli tong${name ? `, ${escapeHtml(name)}` : ''}!</b>`];
+  if (promises.length) {
+    lines.push('', "🤝 <b>Kechagi kelishuvlaringiz va va'dalaringiz:</b>");
+    for (const p of promises) lines.push(`• ${escapeHtml(p)}`);
+  }
+  if (pendingTodos.length) {
+    lines.push('', `📋 <b>Bugungi vazifalar (${pendingTodos.length} ta):</b>`);
+    pendingTodos
+      .slice(0, 15)
+      .forEach((t, i) => lines.push(`${i + 1}. ${escapeHtml(t.text)}`));
+    if (pendingTodos.length > 15) {
+      lines.push(`… va yana ${pendingTodos.length - 15} ta vazifa`);
+    }
+  } else {
+    lines.push('', "📋 <b>Bugungi vazifalar:</b> yo'q");
+  }
+  return lines.join('\n');
+}
+
+export function isMorningGreeting(text) {
+  const key = normalizeMenuText(text);
+  if (!key) return false;
+  return /^(salom|assalom|assalomu alaykum|xayrli tong|hayrli tong|xayrli ertalab)(?:\s+(?:bot|legend|ai|yordamchi))?$/u.test(
+    key,
+  );
+}
+
+export function isMorningGreetingWindow(now) {
+  const minutes = Number(now?.hour ?? 0) * 60 + Number(now?.minute ?? 0);
+  return minutes >= WAKE_START_MIN && minutes < 12 * 60;
+}
+
+let tgSyncBusy = false;
+let lastTgSyncAt = 0;
+let lastTgSyncOk = false;
+
+/**
+ * Ikkala Telegram hisobning shaxsiy yozishmalarini MTProto orqali olib keladi
+ * va tgLog'ga yozadi (oxirgi 7 kun saqlanadi). Sessiyalar faqat env'dan o'qiladi.
+ */
+export async function syncPersonalTelegram(nowInfo = null, opts = {}) {
+  const now = nowInfo && nowInfo.iso ? nowInfo : sst.tashkentNow();
+  if (!tgSyncConfigured()) {
+    return { ok: false, reason: 'not_configured', accounts: 0, messages: 0, errors: [] };
+  }
+  const maxAgeMs = Number(opts.maxAgeMs || 0);
+  if (!opts.force && lastTgSyncOk && maxAgeMs > 0 && Date.now() - lastTgSyncAt < maxAgeMs) {
+    return { ok: true, skipped: true, accounts: 0, messages: 0, errors: [] };
+  }
+  if (tgSyncBusy) return { ok: false, reason: 'busy', accounts: 0, messages: 0, errors: [] };
+  tgSyncBusy = true;
+  const days = Math.max(1, Math.min(TG_RETENTION_DAYS, Number(opts.days || 2) || 2));
+  const startIso = sst.addDays(now, -(days - 1)).iso;
+  const startMs = tgDayStartMs(startIso);
+  let accounts = 0;
+  let totalMessages = 0;
+  const errors = [];
+  let TelegramClient = null;
+  let StringSession = null;
+  try {
+    ({ TelegramClient } = await import('teleproto'));
+    ({ StringSession } = await import('teleproto/sessions'));
+  } catch (err) {
+    tgSyncBusy = false;
+    return {
+      ok: false,
+      reason: 'dependency',
+      accounts: 0,
+      messages: 0,
+      errors: [err.message],
+    };
+  }
+  try {
+    for (const rawSession of TELEGRAM_SESSIONS) {
+      let client = null;
+      let accountKey = '';
+      try {
+        client = new TelegramClient(
+          new StringSession(rawSession),
+          Number(TELEGRAM_API_ID),
+          TELEGRAM_API_HASH,
+          { connectionRetries: 2, useWSS: false, autoReconnect: false },
+        );
+        await client.connect();
+        if (!(await client.isUserAuthorized())) {
+          errors.push('session_unauthorized');
+          continue;
+        }
+        const me = await client.getMe();
+        accountKey = me?.username ? `@${me.username}` : `id:${me?.id || 'unknown'}`;
+        accounts += 1;
+        const dialogs = await client.getDialogs({ limit: TG_DIALOG_LIMIT });
+        for (const dialog of dialogs) {
+          try {
+            if (!dialog || dialog.isCommunity) continue;
+            const ent = dialog.entity;
+            if (!ent) continue;
+            // O'zi bilan chat (Saved Messages), botlar (jumladan @cslegend_ai_bot) va kanallar kirmaydi
+            if (dialog.isUser && String(ent.id) === String(me?.id)) continue;
+            if (dialog.isUser && ent.bot) continue;
+            if (dialog.isUser && ent.deleted) continue;
+            if (!dialog.isUser && !dialog.isGroup) continue;
+            const lastMs = toUnixMs(dialog.message?.date ?? dialog.date);
+            if (!lastMs || lastMs < startMs) continue;
+
+            const peerId = String(dialog.id ?? ent.id ?? '');
+            if (!peerId) continue;
+            const title =
+              dialog.title ||
+              dialog.name ||
+              (dialog.isUser
+                ? [ent.firstName, ent.lastName].filter(Boolean).join(' ')
+                : ent.title || '') ||
+              "Noma'lum";
+            const messages = [];
+            for await (const m of client.iterMessages(dialog.inputEntity, {
+              limit: TG_MESSAGES_PER_DIALOG,
+            })) {
+              const tsMs = toUnixMs(m?.date);
+              if (!tsMs || tsMs < startMs) continue;
+              if (m.action) continue;
+              let text = String(m.text || m.message || '').replace(/\s+/g, ' ').trim();
+              if (!text) {
+                if (m.voice) text = '[ovozli xabar]';
+                else if (m.videoNote) text = '[video xabar]';
+                else if (m.photo) text = '[rasm]';
+                else if (m.video) text = '[video]';
+                else if (m.sticker) text = '[stiker]';
+                else if (m.document) text = '[fayl]';
+                else if (m.geo) text = '[joylashuv]';
+                else if (m.contact) text = '[kontakt]';
+                else if (m.media) text = '[media]';
+                else continue;
+              }
+              let sender = '';
+              if (!m.out) {
+                const s = m.sender;
+                sender = s
+                  ? [s.firstName, s.lastName].filter(Boolean).join(' ') || s.title || s.username || ''
+                  : '';
+              }
+              messages.push({
+                id: m.id,
+                out: Boolean(m.out),
+                sender,
+                ts: tsMs,
+                text: text.slice(0, TG_MESSAGE_MAX),
+              });
+            }
+            if (messages.length) {
+              const added = mergeTgFetched(accountKey, [
+                {
+                  peerId,
+                  title,
+                  username: ent.username || '',
+                  type: dialog.isUser ? 'private' : 'group',
+                  messages,
+                },
+              ]);
+              totalMessages += added;
+            }
+          } catch (err) {
+            errors.push(`dialog: ${err.message}`);
+          }
+        }
+      } catch (err) {
+        errors.push(err.message);
+        console.error('📱 Userbot sinxronlash xatosi:', err.message);
+      } finally {
+        try {
+          await client?.disconnect();
+        } catch {
+          // ulanish allaqachon uzilgan bo'lishi mumkin
+        }
+      }
+    }
+    const pruned = pruneTgLog(now);
+    saveState();
+    lastTgSyncAt = Date.now();
+    lastTgSyncOk = errors.length === 0 || totalMessages > 0 || pruned > 0;
+    return { ok: errors.length < accounts || totalMessages > 0, accounts, messages: totalMessages, errors };
+  } finally {
+    tgSyncBusy = false;
+  }
+}
+
 export function formatDigest({
   name,
   dateStr,
@@ -2088,6 +2676,7 @@ export function formatDigest({
   weekday = null,
   weatherEnabled = true,
   chatSummary = '',
+  personalSummary = '',
 }) {
   const lines = [];
   lines.push(`🌅 <b>Xayrli tong, ${escapeHtml(name || 'Foydalanuvchi')}!</b>`);
@@ -2140,9 +2729,31 @@ export function formatDigest({
     lines.push('💬 <b>Kechagi suhbatlaringiz:</b>');
     lines.push(escapeHtml(chatSummary));
   }
+  if (personalSummary) {
+    lines.push('');
+    lines.push('📱 <b>Kechagi Telegram yozishmalaringiz:</b>');
+    lines.push(escapeHtml(personalSummary));
+  }
   lines.push('');
   lines.push('💪 Yaxshi va samarali kun tilayman!');
   return lines.join('\n');
+}
+
+/** Ertalabki/hisobot uchun shaxsiy Telegram yozishmalarini yangilab, qisqa mazmun qaytaradi. */
+export async function preparePersonalSummary(dateIso, nowInfo = null, opts = {}) {
+  const now = nowInfo && nowInfo.iso ? nowInfo : sst.tashkentNow();
+  if (tgSyncConfigured()) {
+    try {
+      await syncPersonalTelegram(now, {
+        days: opts.days ?? 2,
+        maxAgeMs: opts.maxAgeMs ?? 240000,
+        force: Boolean(opts.force),
+      });
+    } catch (err) {
+      console.error('📱 Userbot sinxronlash xatosi:', err.message);
+    }
+  }
+  return buildPersonalTelegramSummary(dateIso);
 }
 
 export async function buildMorningDigest(chatId, nowInfo = null, weatherData = undefined, sched = undefined) {
@@ -2161,8 +2772,10 @@ export async function buildMorningDigest(chatId, nowInfo = null, weatherData = u
     .sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const yesterdayIso = sst.addDays(now, -1).iso;
   const chatSummary = await buildChatSummary(chatId, yesterdayIso);
+  const personalSummary = await preparePersonalSummary(yesterdayIso, now);
   return formatDigest({
     chatSummary,
+    personalSummary,
     name: subscribers[chatId]?.name || process.env.OWNER_NAME || 'Foydalanuvchi',
     dateStr: sst.formatUzDate(now, true),
     weather: w,
@@ -2225,6 +2838,7 @@ export function buildDailyReport(
   weatherData = undefined,
   sched = undefined,
   chatSummary = '',
+  personalSummary = '',
 ) {
   const now = nowInfo || sst.tashkentNow();
   const tomorrow = sst.addDays(now, 1);
@@ -2273,6 +2887,9 @@ export function buildDailyReport(
   }
   if (chatSummary) {
     blocks.push(`💬 <b>Bugungi suhbatlaringiz</b>\n${escapeHtml(chatSummary)}`);
+  }
+  if (personalSummary) {
+    blocks.push(`📱 <b>Bugungi Telegram yozishmalaringiz</b>\n${escapeHtml(personalSummary)}`);
   }
 
   const q = randomQuote();
@@ -2876,6 +3493,7 @@ export function buildHelpText() {
     '• <code>/weather [shahar]</code> — ob-havo · <code>/malumot</code> — shaxsiy ma\'lumotlar',
     '• <code>/parollar</code> — parollar seyfi',
     '• <code>/calc ifoda</code> — kalkulyator · <code>/translate</code> — tarjimon',
+    '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
     '• <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
     '',
     "<blockquote>💡 Maslahat: shunchaki savolingizni yozing — AI darhol javob beradi.</blockquote>",
@@ -2964,12 +3582,76 @@ export async function sendReport(chatId, arg = '', msg = null) {
   ]);
   const nowInfo = sst.tashkentNow();
   const chatSummary = await buildChatSummary(chatId, nowInfo.iso);
-  const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary);
+  const personalSummary = await preparePersonalSummary(nowInfo.iso, nowInfo);
+  const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary, personalSummary);
   const enabled = sub.reportEnabled !== false;
   await sendWithMenu(
     chatId,
     enabled ? text : `${text}\n\n<i>Avtomatik hisobot o'chiq · /hisobot on</i>`,
   );
+}
+
+function isValidIsoDate(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || ''));
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+/** `/suhbatlar [bugun|kecha|YYYY-MM-DD] [ism]` argumentini sanaga ajratadi. */
+export function resolveTgDateArg(arg, nowInfo = null) {
+  const now = nowInfo && nowInfo.iso ? nowInfo : sst.tashkentNow();
+  const raw = String(arg || '').trim();
+  if (!raw) return { dateIso: now.iso, filter: '' };
+  const tokens = raw.split(/\s+/);
+  const word = tokens[0].toLowerCase();
+  const rest = tokens.slice(1).join(' ');
+  if (['kecha', 'kechagi', 'yesterday'].includes(word)) {
+    return { dateIso: sst.addDays(now, -1).iso, filter: rest };
+  }
+  if (['bugun', 'bugungi', 'today'].includes(word)) {
+    return { dateIso: now.iso, filter: rest };
+  }
+  if (isValidIsoDate(word)) return { dateIso: word, filter: rest };
+  const dm = /^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/.exec(word);
+  if (dm) {
+    const iso = `${dm[3]}-${dm[2].padStart(2, '0')}-${dm[1].padStart(2, '0')}`;
+    if (isValidIsoDate(iso)) return { dateIso: iso, filter: rest };
+  }
+  return { dateIso: now.iso, filter: raw };
+}
+
+/** Shaxsiy Telegram yozishmalarining to'liq matnini yuboradi (oxirgi 7 kun). */
+export async function sendPersonalTelegramFullText(chatId, arg = '') {
+  const now = sst.tashkentNow();
+  const { dateIso, filter } = resolveTgDateArg(arg, now);
+  if (tgSyncConfigured()) {
+    try {
+      await syncPersonalTelegram(now, { days: 2, force: true });
+    } catch (err) {
+      console.error('📱 Userbot sinxronlash xatosi:', err.message);
+    }
+  }
+  const hasData = collectTgThreads(dateIso).length > 0;
+  if (!hasData && !tgSyncConfigured()) {
+    await sendWithMenu(
+      chatId,
+      "⚙️ Shaxsiy Telegram yozishmalari uchun userbot hali sozlanmagan.\nRailway'da <code>TELEGRAM_API_ID</code>, <code>TELEGRAM_API_HASH</code> va sessiyalar kerak.",
+    );
+    return;
+  }
+  const text = formatPersonalTelegramFullText(dateIso, { filter });
+  const chunks = splitTgTextChunks(text);
+  for (let i = 0; i < chunks.length; i += 1) {
+    await sendMessage(
+      chatId,
+      chunks[i],
+      i === chunks.length - 1 ? mainKeyboard() : {},
+    );
+  }
 }
 
 export async function sendScheduleDay(chatId, offset = 0) {
@@ -2997,6 +3679,26 @@ async function handleMenuRoute(chatId, route, msg = null) {
       : sendMessage(chatId, "🔐 Avval /start yuborib parolni kiriting.");
   }
   if (route === 'help') return sendHelp(chatId);
+}
+
+async function maybeSendMorningGreeting(chatId, text) {
+  if (!isMorningGreeting(text)) return false;
+  const now = sst.tashkentNow();
+  if (!isMorningGreetingWindow(now)) return false;
+  const key = dataKey(chatId);
+  if (morningGreet[key] === now.iso) return false;
+  // 06:30 digest allaqachon yuborilgan bo'lsa, takrorlab yubormaymiz
+  if (scheduledLast[`morning:${chatId}`] === now.iso) return false;
+  const yesterdayIso = sst.addDays(now, -1).iso;
+  const promises = await buildYesterdayPromises(chatId, yesterdayIso);
+  const pendingTodos = (todos[key] || []).filter((t) => t && !t.done);
+  if (!promises.length && !pendingTodos.length) return false;
+  morningGreet[key] = now.iso;
+  saveState();
+  const name = subscribers[chatId]?.name || process.env.OWNER_NAME || '';
+  await sendWithMenu(chatId, formatMorningGreeting({ promises, pendingTodos, name }));
+  console.log(`🌅 Ertalabki «salom» xulosasi yuborildi: chat=${chatId}`);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -3459,6 +4161,9 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
 
       // Suhbat tarixiga yozamiz (keyingi hisobot uchun); seyf/parol kirmaydi.
       recordChatMessage(chatId, 'user', text);
+
+      // Ertalabki birinchi «salom»: kecha va'dalari + bugungi vazifalar
+      if (!gameSessions[chatId] && (await maybeSendMorningGreeting(chatId, text))) return;
 
       // Pastki menyu tugmalari (🌤 Ob-havo, 📋 Vazifalar, ...)
       const menuRoute =
@@ -4051,6 +4756,16 @@ ${noteList}
     await sendReport(chatId, match?.[1] || '', msg);
   });
 
+  // /suhbatlar [bugun|kecha|YYYY-MM-DD] [ism] - shaxsiy Telegram yozishmalari (to'liq matn)
+  command(/^\/(?:suhbatlar|suhbat|tgchatlar)(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    await sendPersonalTelegramFullText(chatId, match?.[1] || '');
+  });
+
   // /bugun - bugungi darslar (SST-101)
   command(/^\/bugun(?:@\w+)?$/, async (msg) => {
     const chatId = String(msg.chat.id);
@@ -4328,7 +5043,8 @@ async function processScheduledMessages(now) {
         saveState();
         try {
           const chatSummary = await buildChatSummary(chatId, nowInfo.iso);
-          const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary);
+          const personalSummary = await preparePersonalSummary(nowInfo.iso, nowInfo);
+          const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary, personalSummary);
           await sendMessage(chatId, text, mainKeyboard());
           console.log(`🌙 Kunlik hisobot yuborildi: chat=${chatId}, vaqt=${now.time}`);
         } catch (err) {
@@ -4650,7 +5366,23 @@ function startReminderLoop() {
     // 2) Ertalabki xabar (06:30) va kunlik hisobot (23:00), catch-up bilan
     await processScheduledMessages(now);
 
-    // 3) Uyqu rejimida (tunda eslatma bo'lmasa) Telegram pollingni to'xtatish —
+    // 3) Shaxsiy Telegram yozishmalarini davriy sinxronlash (faqat uyg'oq vaqtda)
+    if (
+      tgSyncConfigured() &&
+      !isSleepTime(now) &&
+      Date.now() - lastTgSyncAt > TG_SYNC_INTERVAL_MS
+    ) {
+      try {
+        const res = await syncPersonalTelegram(sst.tashkentNow(), { days: 2 });
+        if (res?.messages) {
+          console.log(`📱 Userbot: ${res.accounts} hisob, ${res.messages} yangi xabar`);
+        }
+      } catch (err) {
+        console.error('📱 Userbot sinxronlash xatosi:', err.message);
+      }
+    }
+
+    // 4) Uyqu rejimida (tunda eslatma bo'lmasa) Telegram pollingni to'xtatish —
     //    Railway/Render tashqi trafikni to'xtatib, haqiqatan uxlashi uchun.
     await syncSleepPolling(now);
   };
@@ -4809,6 +5541,7 @@ async function registerBotCommands() {
       { command: 'digest', description: 'Ertalabki xabar 06:30 (on/off)' },
       { command: 'malumot', description: "Shaxsiy ma'lumotlarim" },
       { command: 'hisobot', description: 'Kunlik hisobot 23:00 (on/off)' },
+      { command: 'suhbatlar', description: 'Shaxsiy Telegram yozishmalari (7 kun)' },
       { command: 'calc', description: 'Kalkulyator' },
       { command: 'translate', description: 'Tarjimon' },
       { command: 'game', description: 'Raqamni topish o\'yini' },
@@ -4871,6 +5604,26 @@ async function main() {
   console.log(`🌙 Kunlik hisobot: ${REPORT_LABEL} (catch-up ${REPORT_CATCHUP_MINUTES} daq)`);
   console.log(`⏰ Eslatmalar: har 20 soniyada tekshiriladi (catch-up ${REMINDER_CATCHUP_MINUTES} daq)`);
   console.log(`🌙 Uyqu rejimi: ${SLEEP_LABEL}–${WAKE_LABEL} (tunda bot uxlaydi; tunda eslatma bo'lsa uyg'oq qoladi)`);
+  if (tgSyncConfigured()) {
+    console.log(
+      `📱 Userbot: ${TELEGRAM_SESSIONS.length} ta sessiya sozlangan (yozishmalar ${TG_RETENTION_DAYS} kun saqlanadi, har ${Math.round(TG_SYNC_INTERVAL_MS / 1000)} soniyada sinxronlash)`,
+    );
+    const t = setTimeout(() => {
+      syncPersonalTelegram(sst.tashkentNow(), { days: 2, force: true })
+        .then((r) => {
+          if (r?.messages || r?.errors?.length) {
+            console.log(
+              `📱 Userbot: ${r.accounts || 0} hisob, ${r.messages || 0} xabar sinxronlandi` +
+                (r.errors?.length ? ` (${r.errors.length} xatolik)` : ''),
+            );
+          }
+        })
+        .catch((err) => console.error('📱 Userbot sinxronlash xatosi:', err.message));
+    }, 2500);
+    if (typeof t.unref === 'function') t.unref();
+  } else {
+    console.log("📱 Userbot: sozlanmagan (TELEGRAM_API_ID/TELEGRAM_API_HASH/sessiyalar yo'q)");
+  }
   console.log('✅ Bot tayyor va ishlashga tayyor!');
 }
 
