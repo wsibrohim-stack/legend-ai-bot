@@ -43,6 +43,9 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   - «Eslatib qo'y, soat 14:30 da dori ichish» → har kuni 14:30 ga eslatma qo'yiladi
     (vaqt aytilmasa, bot soatni so'raydi). Vaqtni so'z bilan ham aytish mumkin:
     «to'qqizda» → 09:00, «o'n to'rt o'ttizda» → 14:30, «kechki sakkizda» → 20:00.
+- Sonlar, vaqtlar va miqdorlar har doim **raqam bilan** yoziladi: «soat to'qqizda» →
+  «soat 09:00 da», «uchta vazifa» → «3 ta vazifa», «birinchi» → «1-chi». Bu AI javoblari,
+  «Tushundim» matni, vazifa/yozuv/eslatma matnlarida qo'llanadi.
 - Vazifa/yozuv/eslatma kiritish rejimlarida ham ovozli javob beraverasiz (masalan,
   «➕ Vazifa qo'shish» bosilgandan keyin ovozda aytasiz). Xavfsizlik uchun parol, seyf
   qiymati va admin paroli faqat matn ko'rinishida kiritiladi.
@@ -107,14 +110,26 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 | --- | --- |
 | **Har 20 soniyada** | ⏰ Eslatmalar: belgilangan vaqt kelganda darhol yuboriladi. Bot o'chib qolsa yoki deploy bo'lsa, **60 daqiqagacha** kechikib bo'lsa ham yetib boradi (kechikish oynasi `REMINDER_CATCHUP_MINUTES`). Yuborishda xatolik bo'lsa, keyingi urinishda qayta yuboriladi. |
 | **06:00** | 🌅 Uyg'onish: tashqi ping botni uyg'otadi, self-ping qayta ishga tushadi. |
-| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar. Kechikish oynasi: 06:30–10:30. |
-| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar. Kechikish oynasi: 23:00–23:50. |
+| **06:30** | 🌅 Ertalabki xabar: sana, ob-havo, bugungi darslar (bo'lsa, aks holda «dars yo'q»), bugungi eslatmalar, bajarilmagan vazifalar va **kechagi suhbatlaringiz** mazmuni. Kechikish oynasi: 06:30–10:30. |
+| **23:00** | 🌙 Qisqa kunlik hisobot: ob-havo, vazifalar, bugungi darslar, ertangi darslar, eslatmalar, so'nggi yozuvlar va **bugungi suhbatlaringiz** mazmuni. Kechikish oynasi: 23:00–23:50. |
 | **23:00–06:00** | 😴 Uyqu rejimi: self-ping to'xtaydi, bot va Render uxlaydi. Tunda rejalashtirilgan eslatma bo'lsa, u o'z vaqtida yetib borishi uchun bot uyg'oq qoladi (eslatma yuborilgach uxlaydi). |
 
 Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLast` holatda saqlanadi).
 
 - `/digest` — ertalabki xabarni hoziroq ko'rish; `/digest on` / `/digest off` — obuna.
 - `/hisobot` (yoki `/report`) — kunlik hisobotni hoziroq ko'rish; `/hisobot on` / `/hisobot off` — obuna.
+
+## 💬 Suhbatlar hisoboti
+
+- Bot bilan bo'lgan suhbat xabarlari (foydalanuvchi va AI javoblari) umumiy holatda
+  **7 kun** saqlanadi (`chatLog`), eski yozuvlar avtomatik o'chiriladi.
+- Ertalabki xabarda **kechagi**, kunlik hisobotda **bugungi** suhbatlaringiz qisqacha
+  mazmuni (2–5 punkt) ko'rsatiladi. Mazmun AI orqali tayyorlanadi; AI kaliti bo'lmasa
+  foydalanuvchi xabarlari ro'yxati beriladi.
+- Seyf/parol va admin parol kiritish bosqichlari suhbat tarixiga yozilmaydi.
+- Shaxsiy Telegram chatlar (botdan tashqari) bo'yicha hisobot uchun MTProto userbot
+  kerak: `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` va hisob sessiyalari (my.telegram.org
+  orqali) hali sozlanmagan — ular qo'shilgach bu blok kengaytiriladi.
 
 ## ⏰ Eslatmalar
 

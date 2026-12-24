@@ -203,7 +203,9 @@ const SYSTEM_PROMPT =
   "Siz LEGEND AI — Telegram orqali ishlaydigan aqlli yordamchisiz. " +
   "Foydalanuvchiga asosan o'zbek tilida, qisqa, aniq va do'stona javob bering. " +
   "Agar foydalanuvchi boshqa tilda yozsa, o'sha tilda javob bering. " +
-  "Matematik hisob-kitoblarni aniq bajaring va keraksiz uzun izohlardan qoching.";
+  "Matematik hisob-kitoblarni aniq bajaring va keraksiz uzun izohlardan qoching. " +
+  "Sonlar, vaqt, sana va miqdorlarni har doim raqam bilan yozing (masalan: 2 ta, soat 14:30, " +
+  "2026-yil 24-dekabr); «ikki», «to'qqizda», «o'n to'rt o'ttiz» kabi so'z bilan yozishdan qoching.";
 
 // ---------------------------------------------------------------------------
 // Holat (xotira + disk)
@@ -227,6 +229,9 @@ const authSettings = {
 };
 // Eski versiyadan qolgan yuborilgan xabarlar tarixi (moslik uchun saqlanadi)
 const digestLog = {};
+// Suhbat tarixi (oxirgi 7 kun): hisobotda «Kechagi/Bugungi suhbatlaringiz» bloki uchun.
+// { [key]: [{ role: 'user'|'assistant', text, date: 'YYYY-MM-DD', ts }] }
+const chatLog = {};
 // Rejalashtirilgan xabarlar oxirgi marta qaysi kuni yuborilgani:
 // { morning: 'YYYY-MM-DD', report: 'YYYY-MM-DD' }
 const scheduledLast = {};
@@ -301,7 +306,7 @@ function personalText(chatId) {
 
 function collectState() {
   const personal = db.prepare('SELECT chat_id, name, value FROM personal ORDER BY rowid').all();
-  const state = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, personal };
+  const state = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, personal, chatLog };
   if (authSettings.passwordHash) state.authSettings = { ...authSettings };
   return state;
 }
@@ -314,6 +319,7 @@ function applyState(raw) {
     ['passwords', passwords],
     ['subscribers', subscribers],
     ['digestLog', digestLog],
+    ['chatLog', chatLog],
   ]) {
     const saved = raw && raw[name];
     if (saved && typeof saved === 'object') {
@@ -496,7 +502,7 @@ export async function saveStateNow() {
   await saveRemoteState();
 }
 
-export const store = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast };
+export const store = { todos, notes, reminders, passwords, subscribers, digestLog, scheduledLast, chatLog };
 
 // Obunachilar ro'yxatini Render env'iga avtomatik yozish (qayta ishga tushganda yo'qolmasligi uchun)
 let subscriberSyncTimer = null;
@@ -1328,6 +1334,152 @@ export function parseSpokenUzbekTime(input) {
   return finish(hour, minute);
 }
 
+// "soat to'qqizda", "soat o'n to'rt o'ttizda", "ertaga to'qqizda" kabi iboralarni
+// "soat 09:00 da", "soat 14:30 da" ko'rinishida raqamlarga o'giradi.
+const UZ_TIME_WORD_BASE =
+  "(?:nol|bir|ikki|uch|to'rt|besh|olti|yetti|sakkiz|to'qqiz|o'n|yigirma|o'ttiz|qirq|ellik|oltmish|yarim|chorak)";
+const UZ_TIME_WORD_END = "(?!['\\p{L}\\p{N}])";
+const UZ_TIME_WORD = `${UZ_TIME_WORD_BASE}(?:larda|dan|da|ga)?${UZ_TIME_WORD_END}`;
+const UZ_TIME_PHRASE = `(${UZ_TIME_WORD}(?:\\s+${UZ_TIME_WORD}){0,3})`;
+const UZ_SPOKEN_TIME_AFTER_SOAT_SOURCE = `\\bsoat\\s+${UZ_TIME_PHRASE}(?:\\s+(?:da|dan|ga))?`;
+const UZ_SPOKEN_TIME_AFTER_SOAT_RE = new RegExp(UZ_SPOKEN_TIME_AFTER_SOAT_SOURCE, 'iu');
+const UZ_SPOKEN_TIME_AFTER_SOAT_RE_G = new RegExp(UZ_SPOKEN_TIME_AFTER_SOAT_SOURCE, 'giu');
+// "kechki sakkizda", "ertalab yettida", "tushdan keyin uchda"
+const UZ_SPOKEN_TIME_MODIFIER_SOURCE =
+  `\\b(?:kechki|kechqurun|kech|ertalab|tongda|kunduzi|tushdan\\s+keyin)\\s+${UZ_TIME_PHRASE}(?:\\s+(?:da|dan|ga))?`;
+const UZ_SPOKEN_TIME_MODIFIER_RE = new RegExp(UZ_SPOKEN_TIME_MODIFIER_SOURCE, 'iu');
+const UZ_SPOKEN_TIME_MODIFIER_RE_G = new RegExp(UZ_SPOKEN_TIME_MODIFIER_SOURCE, 'giu');
+// "to'qqizda", "o'n to'rt o'ttizda" (soatsiz, -da qo'shimchasi bilan)
+const UZ_SPOKEN_TIME_BARE_SOURCE = `(?<!['\\p{L}\\p{N}])(${UZ_TIME_WORD_BASE}(?:\\s+${UZ_TIME_WORD_BASE}){0,3}da)(?!['\\p{L}\\p{N}])`;
+const UZ_SPOKEN_TIME_BARE_RE = new RegExp(UZ_SPOKEN_TIME_BARE_SOURCE, 'iu');
+const UZ_SPOKEN_TIME_BARE_RE_G = new RegExp(UZ_SPOKEN_TIME_BARE_SOURCE, 'giu');
+
+export function replaceSpokenTimesWithDigits(text) {
+  let out = normalizeUzbekText(text);
+  // "yarim tun" -> "00:00 da"
+  out = out.replace(/\byarim\s+tun(?:da)?\b/giu, '00:00 da');
+  // "soat to'qqizda" -> "soat 09:00 da"
+  out = out.replace(UZ_SPOKEN_TIME_AFTER_SOAT_RE_G, (match, phrase) => {
+    const time = parseSpokenUzbekTime(`soat ${phrase}`);
+    return time ? `soat ${time} da` : match;
+  });
+  // "kechki sakkizda" -> "20:00 da", "ertalab yettida" -> "07:00 da"
+  out = out.replace(UZ_SPOKEN_TIME_MODIFIER_RE_G, (match, phrase) => {
+    const time = parseSpokenUzbekTime(match);
+    return time ? `${time} da` : match;
+  });
+  // "to'qqizda" -> "09:00 da", "to'qqiz o'ttizda" -> "09:30 da"
+  out = out.replace(UZ_SPOKEN_TIME_BARE_RE_G, (match, phrase) => {
+    if (/^bir(?:da)$/iu.test(phrase)) return match; // "birda" = bir vaqtda
+    const time = parseSpokenUzbekTime(phrase);
+    return time ? `${time} da` : match;
+  });
+  return out;
+}
+
+// Son so'zlarni raqamlarga o'giradi: "uchta" -> "3 ta", "yigirma daqiqa" -> "20 daqiqa",
+// "birinchi" -> "1-chi".
+const UZ_CARDINAL_WORDS = {
+  nol: 0,
+  bir: 1,
+  ikki: 2,
+  uch: 3,
+  "to'rt": 4,
+  besh: 5,
+  olti: 6,
+  yetti: 7,
+  sakkiz: 8,
+  "to'qqiz": 9,
+  "o'n": 10,
+  yigirma: 20,
+  "o'ttiz": 30,
+  qirq: 40,
+  ellik: 50,
+  oltmish: 60,
+  yetmish: 70,
+  sakson: 80,
+  "to'qson": 90,
+  yuz: 100,
+  ming: 1000,
+  million: 1000000,
+};
+const UZ_COUNT_UNITS =
+  "(?:ta|dona|kishi|nafar|odam|daqiqa(?:dan|da|ga)?|soat(?:dan|da|ga)?|kun(?:dan|da|ga)?|yil(?:dan|da|ga)?|oy(?:dan|da|ga)?|hafta(?:dan|da|ga)?|marta|martaba|foiz|sum|so'm|dollar|rubl|kg|kilogramm|gramm|km|kilometr|metr|litr|bet|qator|xona|qadam|yosh(?:li)?)";
+const UZ_ORDINAL_WORDS = {
+  birinchi: 1,
+  ikkinchi: 2,
+  uchinchi: 3,
+  "to'rtinchi": 4,
+  beshinchi: 5,
+  oltinchi: 6,
+  yettinchi: 7,
+  sakkizinchi: 8,
+  "to'qqizinchi": 9,
+  "o'ninchi": 10,
+  "yigirmanchi": 20,
+  "o'ttizinchi": 30,
+};
+const escapeRegexWord = (w) => String(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const UZ_CARDINAL_ALT = Object.keys(UZ_CARDINAL_WORDS)
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegexWord)
+  .join('|');
+const UZ_ORDINAL_ALT = Object.keys(UZ_ORDINAL_WORDS)
+  .sort((a, b) => b.length - a.length)
+  .map(escapeRegexWord)
+  .join('|');
+const UZ_COUNT_RE_G = new RegExp(
+  `\\b((${UZ_CARDINAL_ALT})(?:\\s+(?:${UZ_CARDINAL_ALT})){0,5})\\s+${UZ_COUNT_UNITS}(?![\\p{L}])`,
+  'giu',
+);
+// Qo'shma yozilgan "-ta": "uchta" -> "3 ta", "yigirmata" -> "20 ta"
+const UZ_ATTACHED_TA_RE_G = new RegExp(
+  `\\b((${UZ_CARDINAL_ALT})(?:\\s+(?:${UZ_CARDINAL_ALT})){0,5})ta(?![\\p{L}])`,
+  'giu',
+);
+const UZ_ORDINAL_RE_G = new RegExp(`\\b(${UZ_ORDINAL_ALT})\\b`, 'giu');
+
+function parseUzCardinalWords(phrase) {
+  const tokens = normalizeUzbekText(phrase).toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+  let total = 0;
+  let current = 0;
+  for (const tok of tokens) {
+    if (!Object.prototype.hasOwnProperty.call(UZ_CARDINAL_WORDS, tok)) return null;
+    const v = UZ_CARDINAL_WORDS[tok];
+    if (v === 100) current = (current || 1) * 100;
+    else if (v >= 1000) {
+      total += (current || 1) * v;
+      current = 0;
+    } else current += v;
+  }
+  return total + current;
+}
+
+export function replaceSpokenCountsWithDigits(text) {
+  const src = normalizeUzbekText(text);
+  return src
+    .replace(UZ_COUNT_RE_G, (match, phrase) => {
+      const n = parseUzCardinalWords(phrase);
+      if (n === null) return match;
+      const unit = match.slice(phrase.length).trim();
+      return `${n} ${unit}`;
+    })
+    .replace(UZ_ATTACHED_TA_RE_G, (match, phrase) => {
+      const n = parseUzCardinalWords(phrase);
+      return n === null ? match : `${n} ta`;
+    })
+    .replace(UZ_ORDINAL_RE_G, (match, word) => {
+      const n = UZ_ORDINAL_WORDS[word.toLowerCase()];
+      return n ? `${n}-chi` : match;
+    });
+}
+
+/** Vaqt va sonlarni so'z ko'rinishidan raqamlarga o'giradi. */
+export function normalizeUzbekNumbers(text) {
+  return replaceSpokenCountsWithDigits(replaceSpokenTimesWithDigits(text));
+}
+
 /**
  * Eslatma matnidan vaqtni ajratib oladi. Masalan:
  * "soat 14:30 da dori ichish" -> { time: "14:30", text: "dori ichish" }.
@@ -1347,6 +1499,17 @@ export function extractReminderTime(text) {
     const time = `${String(Number(m[1])).padStart(2, '0')}:00`;
     const rest = cleanActionText(`${src.slice(0, m.index)} ${src.slice(m.index + m[0].length)}`);
     return { time, text: rest || 'Eslatma' };
+  }
+  // So'z bilan aytilgan vaqt: "soat to'qqizda", "kechki sakkizda", "to'qqizda dori ichish"
+  for (const rx of [UZ_SPOKEN_TIME_AFTER_SOAT_RE, UZ_SPOKEN_TIME_MODIFIER_RE, UZ_SPOKEN_TIME_BARE_RE]) {
+    m = rx.exec(src);
+    if (!m) continue;
+    if (rx === UZ_SPOKEN_TIME_BARE_RE && /^bir(?:da)$/iu.test(m[1])) continue;
+    const time = parseSpokenUzbekTime(m[0]);
+    if (time) {
+      const rest = cleanActionText(`${src.slice(0, m.index)} ${src.slice(m.index + m[0].length)}`);
+      return { time, text: rest || 'Eslatma' };
+    }
   }
   return { time: null, text: cleanActionText(src) };
 }
@@ -1372,7 +1535,7 @@ export function parseAssistantAction(text) {
   for (const rx of todoPatterns) {
     const m = rx.exec(raw);
     const item = m ? cleanActionText(m[1]) : '';
-    if (item) return { type: 'todo', text: item };
+    if (item) return { type: 'todo', text: normalizeUzbekNumbers(item) };
   }
 
   const notePatterns = [
@@ -1383,7 +1546,7 @@ export function parseAssistantAction(text) {
   for (const rx of notePatterns) {
     const m = rx.exec(raw);
     const item = m ? cleanActionText(m[1]) : '';
-    if (item) return { type: 'note', text: item };
+    if (item) return { type: 'note', text: normalizeUzbekNumbers(item) };
   }
 
   const reminderPatterns = [
@@ -1394,7 +1557,11 @@ export function parseAssistantAction(text) {
     const body = m ? cleanActionText(m[1]) : '';
     if (body) {
       const parsed = extractReminderTime(body);
-      return { type: 'reminder', text: parsed.text, time: parsed.time };
+      return {
+        type: 'reminder',
+        text: normalizeUzbekNumbers(parsed.text),
+        time: parsed.time,
+      };
     }
   }
 
@@ -1425,7 +1592,10 @@ const VOICE_INTERPRET_PROMPT = [
     "imlosi to'g'rilangan, tushunarli o'zbekcha matni.",
   "6. Faqat aniq buyruq bo'lsa todo/note/reminder tanlang; ob-havo so'rovi bo'lsa weather; " +
     "shubha bo'lsa chat qilib, tushunarli matnni corrected ga yozing.",
-  "7. corrected — foydalanuvchi aytgan gapning to'liq to'g'rilangan matni.",
+  "7. Raqamlar va vaqtlarni so'z bilan emas, faqat raqam bilan yozing: «to'qqizda» -> «09:00 da», " +
+    "«o'n to'rt o'ttizda» -> «14:30 da», «ikkita» -> «2 ta», «uchinchi» -> «3-chi». " +
+    "Bu qoida text, time va corrected maydonlarining barchasiga tegishli.",
+  "8. corrected — foydalanuvchi aytgan gapning to'liq to'g'rilangan matni.",
 ].join('\n');
 
 export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
@@ -1452,14 +1622,14 @@ export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
 
   const type = String(obj.type || '').trim().toLowerCase();
   if (!['todo', 'note', 'reminder', 'weather', 'chat'].includes(type)) return null;
-  const corrected = normalizeUzbekText(obj.corrected || obj.text || '');
+  const corrected = normalizeUzbekNumbers(normalizeUzbekText(obj.corrected || obj.text || ''));
   if (type === 'chat' || type === 'weather') {
-    const text = corrected || normalizeUzbekText(fallbackTranscript);
+    const text = corrected || normalizeUzbekNumbers(normalizeUzbekText(fallbackTranscript));
     if (!text) return null;
     return { type, text, time: null, corrected: text };
   }
 
-  let item = normalizeUzbekText(obj.text || '');
+  let item = normalizeUzbekNumbers(normalizeUzbekText(obj.text || ''));
   if (!item) return null;
   let time = null;
   if (type === 'reminder') {
@@ -1640,13 +1810,14 @@ async function getAIResponse(chatId, text) {
   ];
   const reply = await callAI(messages, safeMessages);
   if (!reply) return null;
+  const formattedReply = normalizeUzbekNumbers(reply);
 
   aiHistory[key].push(
     { role: 'user', content: text },
-    { role: 'assistant', content: reply },
+    { role: 'assistant', content: formattedReply },
   );
   if (aiHistory[key].length > 20) aiHistory[key] = aiHistory[key].slice(-20);
-  return reply;
+  return formattedReply;
 }
 
 async function sendAIAnswer(chatId, text) {
@@ -1663,6 +1834,7 @@ async function sendAIAnswer(chatId, text) {
     );
     return;
   }
+  recordChatMessage(chatId, 'assistant', reply);
   await sendMessage(chatId, `🤖 <b>AI javobi:</b>\n\n${escapeHtml(truncate(reply))}`, mainKeyboard());
 }
 
@@ -1838,6 +2010,73 @@ function lessonLineHtml(item, index, status = '') {
   return line;
 }
 
+const CHAT_LOG_DAYS = 7;
+const CHAT_LOG_MAX_PER_KEY = 400;
+const CHAT_SUMMARY_PROMPT =
+  "Quyidagi Telegram suhbat yozuvidan foydalanuvchi uchun qisqa mazmun tayyorla. " +
+  "2-5 ta punktda o'zbek tilida: nima haqida suhbatlashilgani, muhim gaplar, kelishuvlar va vazifalar. " +
+  "Har bir punkt «• » bilan boshlansin. Faqat mazmunni yoz, sarlavha va ortiqcha izohlarsiz. " +
+  "Sonlar va vaqtlarni raqam bilan yozing.";
+
+function pruneChatLog(now = sst.tashkentNow()) {
+  const cutoff = sst.addDays(now, -(CHAT_LOG_DAYS - 1)).iso;
+  for (const key of Object.keys(chatLog)) {
+    const list = Array.isArray(chatLog[key]) ? chatLog[key] : [];
+    const kept = list.filter((e) => e && typeof e.date === 'string' && e.date >= cutoff);
+    if (kept.length > CHAT_LOG_MAX_PER_KEY) kept.splice(0, kept.length - CHAT_LOG_MAX_PER_KEY);
+    if (kept.length) chatLog[key] = kept;
+    else delete chatLog[key];
+  }
+}
+
+/** Suhbat xabarini (foydalanuvchi yoki AI) tarixga yozadi (oxirgi 7 kun saqlanadi). */
+export function recordChatMessage(chatId, role, text, nowInfo = null) {
+  const content = normalizeUzbekNumbers(String(text ?? '').replace(/\s+/g, ' ').trim()).slice(0, 1200);
+  if (!content) return;
+  const now = nowInfo || sst.tashkentNow();
+  const key = dataKey(chatId);
+  if (!Array.isArray(chatLog[key])) chatLog[key] = [];
+  chatLog[key].push({
+    role: role === 'assistant' ? 'assistant' : 'user',
+    text: content,
+    date: now.iso,
+    ts: Date.now(),
+  });
+  pruneChatLog(now);
+  saveState();
+}
+
+/** Berilgan sanadagi (YYYY-MM-DD, Toshkent) suhbat yozuvlari. */
+export function getChatLogForDate(chatId, dateIso) {
+  const key = dataKey(chatId);
+  return (chatLog[key] || []).filter((e) => e && e.date === dateIso);
+}
+
+/** Suhbat yozuvlaridan qisqa mazmun (AI bo'lmasa foydalanuvchi xabarlari ro'yxati). */
+export async function buildChatSummary(chatId, dateIso) {
+  const entries = getChatLogForDate(chatId, dateIso);
+  if (!entries.length) return '';
+  const lines = entries.map(
+    (e) => `${e.role === 'assistant' ? 'AI' : 'Foydalanuvchi'}: ${shortText(e.text, 260)}`,
+  );
+  let transcript = lines.join('\n');
+  if (transcript.length > 6000) transcript = transcript.slice(-6000);
+  const messages = [
+    { role: 'system', content: CHAT_SUMMARY_PROMPT },
+    { role: 'user', content: transcript },
+  ];
+  let summary = null;
+  // Shaxsiy suhbat faqat ishonchli API'ga (OpenAI/Groq yoki Qwen) yuboriladi.
+  if (OPENAI_API_KEY) summary = await callOpenAI(messages);
+  if (!summary && QWEN_API_KEY) summary = await callQwen(messages);
+  if (summary) return normalizeUzbekNumbers(String(summary).trim()).slice(0, 1200);
+  const userLines = entries
+    .filter((e) => e.role === 'user')
+    .slice(-6)
+    .map((e) => `• ${shortText(e.text, 140)}`);
+  return userLines.join('\n');
+}
+
 export function formatDigest({
   name,
   dateStr,
@@ -1848,6 +2087,7 @@ export function formatDigest({
   scheduleAvailable = true,
   weekday = null,
   weatherEnabled = true,
+  chatSummary = '',
 }) {
   const lines = [];
   lines.push(`🌅 <b>Xayrli tong, ${escapeHtml(name || 'Foydalanuvchi')}!</b>`);
@@ -1895,6 +2135,11 @@ export function formatDigest({
     lines.push("📋 <b>Vazifalar:</b> hozircha yo'q");
     lines.push("➕ Qo'shish uchun: <code>/todo vazifa matni</code>");
   }
+  if (chatSummary) {
+    lines.push('');
+    lines.push('💬 <b>Kechagi suhbatlaringiz:</b>');
+    lines.push(escapeHtml(chatSummary));
+  }
   lines.push('');
   lines.push('💪 Yaxshi va samarali kun tilayman!');
   return lines.join('\n');
@@ -1914,7 +2159,10 @@ export async function buildMorningDigest(chatId, nowInfo = null, weatherData = u
   const remindersList = (reminders[key] || [])
     .slice()
     .sort((a, b) => String(a.time).localeCompare(String(b.time)));
+  const yesterdayIso = sst.addDays(now, -1).iso;
+  const chatSummary = await buildChatSummary(chatId, yesterdayIso);
   return formatDigest({
+    chatSummary,
     name: subscribers[chatId]?.name || process.env.OWNER_NAME || 'Foydalanuvchi',
     dateStr: sst.formatUzDate(now, true),
     weather: w,
@@ -1971,7 +2219,13 @@ function reportWeatherBlock(weatherData) {
   return lines.join('\n');
 }
 
-export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined, sched = undefined) {
+export function buildDailyReport(
+  chatId,
+  nowInfo = null,
+  weatherData = undefined,
+  sched = undefined,
+  chatSummary = '',
+) {
   const now = nowInfo || sst.tashkentNow();
   const tomorrow = sst.addDays(now, 1);
   const key = dataKey(chatId);
@@ -2016,6 +2270,9 @@ export function buildDailyReport(chatId, nowInfo = null, weatherData = undefined
   }
   if (noteList.length) {
     blocks.push(`📝 <b>So'nggi yozuvlar</b>\n${list(noteList.slice(-3).reverse(), 3, (n) => `• ${escapeHtml(shortText(String(n.text || '').replace(/\n/g, ' '), 80))}`)}`);
+  }
+  if (chatSummary) {
+    blocks.push(`💬 <b>Bugungi suhbatlaringiz</b>\n${escapeHtml(chatSummary)}`);
   }
 
   const q = randomQuote();
@@ -2705,7 +2962,9 @@ export async function sendReport(chatId, arg = '', msg = null) {
     WEATHER_ENABLED ? weather.fetchWeather(WEATHER_CITY) : Promise.resolve(null),
     sst.fetchSchedule(),
   ]);
-  const text = buildDailyReport(chatId, sst.tashkentNow(), weatherData, schedule);
+  const nowInfo = sst.tashkentNow();
+  const chatSummary = await buildChatSummary(chatId, nowInfo.iso);
+  const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary);
   const enabled = sub.reportEnabled !== false;
   await sendWithMenu(
     chatId,
@@ -2887,8 +3146,15 @@ Qayta urinish uchun /start yuboring.
           } catch (err) {
             console.error('Ovoz niyatini aniqlash xatosi:', err.message);
           }
-          const corrected = voiceIntent?.corrected ? normalizeUzbekText(voiceIntent.corrected) : '';
-          if (corrected) text = corrected;
+          if (voiceIntent) {
+            if (voiceIntent.text) voiceIntent.text = normalizeUzbekNumbers(normalizeUzbekText(voiceIntent.text));
+            if (voiceIntent.corrected) {
+              voiceIntent.corrected = normalizeUzbekNumbers(normalizeUzbekText(voiceIntent.corrected));
+            }
+            if (voiceIntent.time) voiceIntent.time = parseReminderTime(voiceIntent.time) || voiceIntent.time;
+          }
+          const corrected = voiceIntent?.corrected ? voiceIntent.corrected : '';
+          text = corrected || normalizeUzbekNumbers(transcript);
           const correctedLine =
             corrected && corrected.toLowerCase() !== normalizeUzbekText(transcript).toLowerCase()
               ? `\n\n✅ <b>Tushundim:</b>\n<blockquote>${escapeHtml(corrected)}</blockquote>`
@@ -2990,6 +3256,7 @@ Qayta urinish uchun /start yuboring.
       // Yangi vazifa qo'shish rejimi (➕ Vazifa qo'shish tugmasi)
       if (user.waitingForTodo) {
         user.waitingForTodo = false;
+        recordChatMessage(chatId, 'user', text);
         const itemText =
           voiceIntent?.type === 'todo' && voiceIntent.text ? voiceIntent.text : text;
         const item = addTodo(chatId, itemText);
@@ -3047,6 +3314,7 @@ Qayta urinish uchun /start yuboring.
       // AI suhbat rejimi (/ai dan keyin)
       if (user.waitingForAI) {
         user.waitingForAI = false;
+        recordChatMessage(chatId, 'user', text);
         await sendAIAnswer(chatId, text);
         return;
       }
@@ -3054,6 +3322,7 @@ Qayta urinish uchun /start yuboring.
       // Eslatma matni kiritish rejimi
       if (user.waitingForNote) {
         user.waitingForNote = false;
+        recordChatMessage(chatId, 'user', text);
         const noteText = voiceIntent?.type === 'note' && voiceIntent.text ? voiceIntent.text : text;
         const key = dataKey(chatId);
         if (!notes[key]) notes[key] = [];
@@ -3075,6 +3344,7 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
 
       // Eslatma vaqti kiritish rejimi
       if (user.waitingForReminderTime) {
+        recordChatMessage(chatId, 'user', text);
         const time =
           parseReminderTime(text) ||
           voiceIntent?.time ||
@@ -3098,6 +3368,7 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
 
       // Eslatma matni kiritish rejimi (/reminder dan keyin)
       if (user.waitingForReminder) {
+        recordChatMessage(chatId, 'user', text);
         const voiceReminder = voiceIntent?.type === 'reminder' ? voiceIntent : null;
         user.waitingForReminder = false;
         if (voiceReminder?.time) {
@@ -3185,6 +3456,9 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
         }
         return;
       }
+
+      // Suhbat tarixiga yozamiz (keyingi hisobot uchun); seyf/parol kirmaydi.
+      recordChatMessage(chatId, 'user', text);
 
       // Pastki menyu tugmalari (🌤 Ob-havo, 📋 Vazifalar, ...)
       const menuRoute =
@@ -4053,7 +4327,8 @@ async function processScheduledMessages(now) {
         scheduledLast[key] = now.date;
         saveState();
         try {
-          const text = buildDailyReport(chatId, nowInfo, weatherData, schedule);
+          const chatSummary = await buildChatSummary(chatId, nowInfo.iso);
+          const text = buildDailyReport(chatId, nowInfo, weatherData, schedule, chatSummary);
           await sendMessage(chatId, text, mainKeyboard());
           console.log(`🌙 Kunlik hisobot yuborildi: chat=${chatId}, vaqt=${now.time}`);
         } catch (err) {
