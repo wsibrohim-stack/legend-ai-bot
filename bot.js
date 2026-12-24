@@ -104,9 +104,10 @@ const QWEN_ASR_MODEL = (process.env.QWEN_ASR_MODEL || 'qwen3-asr-flash').trim();
 const STT_LANGUAGE = (process.env.STT_LANGUAGE || '').trim();
 const STT_PROVIDER = (process.env.STT_PROVIDER || 'auto').trim().toLowerCase();
 const DEFAULT_UZ_STT_PROMPT =
-  "O'zbek tilidagi ovozli buyruqlar: vazifa qo'sh, vazifa qo'shish, yozib qo'y, yozuv qo'sh, " +
+  "O'zbek tilidagi ovozli buyruqlar va savollar: vazifa qo'sh, vazifa qo'shish, yozib qo'y, yozuv qo'sh, " +
   "eslatib qo'y, eslatma qo'sh, soat, ertaga, bugun, dori ichish, shifokorga borish, " +
-  "uchrashuv, to'qqizda, o'nda, o'n ikkida, o'n to'rt o'ttizda.";
+  "uchrashuv, to'qqizda, o'nda, o'n ikkida, o'n to'rt o'ttizda, bugungi ob-havo qanday, " +
+  "ob-havo, havo qanday, dars jadvali.";
 const STT_PROMPT = (
   process.env.STT_PROMPT ??
   (STT_LANGUAGE.toLowerCase().startsWith('uz') ? DEFAULT_UZ_STT_PROMPT : '')
@@ -115,6 +116,27 @@ const STT_PROMPT = (
 const VOICE_INTENT_MODEL = (
   process.env.VOICE_INTENT_MODEL || (IS_GROQ_API ? 'qwen/qwen3.8-27b' : OPENAI_MODEL)
 ).trim();
+const VOICE_INTENT_MAX_TOKENS = Math.max(
+  80,
+  Number(process.env.VOICE_INTENT_MAX_TOKENS || 220) || 220,
+);
+const VOICE_INTENT_FALLBACK_MAX_TOKENS = Math.max(
+  200,
+  Number(process.env.VOICE_INTENT_FALLBACK_MAX_TOKENS || 650) || 650,
+);
+// Asosiy model limitga (429) urilsa, zaxira model(lar) bilan urinamiz.
+const VOICE_INTENT_FALLBACK_MODELS = (
+  process.env.VOICE_INTENT_FALLBACK_MODELS ??
+  (IS_GROQ_API ? 'openai/gpt-oss-120b' : '')
+)
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+// AI javobi uchun maksimal tokenlar (juda uzun javoblar rate limitni tez to'ldirmasin).
+const OPENAI_MAX_TOKENS = Math.max(
+  150,
+  Number(process.env.OPENAI_MAX_TOKENS || 600) || 600,
+);
 const MAX_VOICE_BYTES = 20 * 1024 * 1024;
 
 const DATA_FILE = path.join(__dirname, 'bot-data.json');
@@ -883,10 +905,25 @@ const TEXT_ROUTES = {
 const WEATHER_TEXT_RE =
   /^(?:(?:bugun(?:gi)?\s+)?(?:ob\s*havo|havo)(?:\s+(?:qanday|qanaqa|qalay|bormi|malumot\w*))?|weather(?:\s+today)?)$/u;
 
+export function isWeatherRequest(text) {
+  const key = normalizeMenuText(text);
+  if (!key) return false;
+  if (/(?:^|\s)(?:ob\s*havo|obhavo|weather)\w*(?:\s|$)/u.test(key)) return true;
+  if (/(?:^|\s)(?:bugun(?:gi)?|ertaga(?:gi)?)\s+havo\w*(?:\s|$)/u.test(key)) return true;
+  if (
+    /(?:^|\s)havo\w*\s+(?:qanday|qanaqa|qalay|bormi|sovuqmi|issiqmi|ochiqmi|bulutlimi|yomgirmi|qormi|ayt\w*|korsat\w*|malumot\w*)/u.test(
+      key,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function detectTextRoute(text) {
   const key = normalizeMenuText(text);
   if (!key) return null;
-  if (WEATHER_TEXT_RE.test(key)) return 'weather';
+  if (WEATHER_TEXT_RE.test(key) || isWeatherRequest(key)) return 'weather';
   return TEXT_ROUTES[key] || null;
 }
 
@@ -1007,7 +1044,7 @@ async function callOpenAI(messages) {
     const r = await postJson(
       `${OPENAI_BASE_URL}/chat/completions`,
       { Authorization: `Bearer ${OPENAI_API_KEY}` },
-      { model: OPENAI_MODEL, messages, temperature: 0.7 },
+      { model: OPENAI_MODEL, messages, temperature: 0.7, max_tokens: OPENAI_MAX_TOKENS },
     );
     const content = r.json?.choices?.[0]?.message?.content;
     if (r.ok && typeof content === 'string' && content.trim()) return content.trim();
@@ -1373,7 +1410,7 @@ const VOICE_INTERPRET_PROMPT = [
     "(masalan, «vazifa qash» = «vazifa qo'sh», «islatib qai» = «eslatib qo'y», «girek» = «kerak»).",
   "Ma'noni tiklab, foydalanuvchining niyatini aniqlang.",
   'FAQAT bitta JSON obyekt qaytaring, boshqa matn yoki markdown yozmang:',
-  `{"type":"todo|note|reminder|chat","text":"...","time":"HH:MM yoki null","corrected":"to'g'rilangan o'zbekcha matn"}`,
+  `{"type":"todo|note|reminder|weather|chat","text":"...","time":"HH:MM yoki null","corrected":"to'g'rilangan o'zbekcha matn"}`,
   'Qoidalar:',
   "1. «Vazifa qo'sh...», «vazifa qo'y...» kabi buyruq bo'lsa: type=\"todo\". text ichida vazifaning " +
     "to'liq mazmuni bo'lsin, sana/vaqt/joy kabi barcha tafsilotlarni saqlang (buyruq so'zlarisiz).",
@@ -1382,11 +1419,13 @@ const VOICE_INTERPRET_PROMPT = [
     "(vaqtsiz); time = aytilgan vaqt 24 soatlik \"HH:MM\" ko'rinishida. So'z bilan aytilgan vaqtni ham " +
     "raqamga o'giring: «to'qqizda» -> \"09:00\", «o'n to'rt o'ttizda» -> \"14:30\", " +
     "«kechki sakkizda» -> \"20:00\". Vaqt umuman aytilmagan bo'lsa time=null. Vaqtni taxmin qilmang.",
-  "4. Boshqa savol, iltimos yoki oddiy suhbat bo'lsa: type=\"chat\". corrected = aytilgan gapning " +
+  "4. Ob-havo haqida so'rasa («bugungi ob-havo qanday?», «ob-havoni aytib bering», " +
+    "«ertaga havo qanday?»): type=\"weather\". corrected = savolning to'g'rilangan matni.",
+  "5. Boshqa savol, iltimos yoki oddiy suhbat bo'lsa: type=\"chat\". corrected = aytilgan gapning " +
     "imlosi to'g'rilangan, tushunarli o'zbekcha matni.",
-  "5. Faqat aniq buyruq bo'lsa todo/note/reminder tanlang; shubha bo'lsa chat qilib, tushunarli " +
-    "matnni corrected ga yozing.",
-  "6. corrected — foydalanuvchi aytgan gapning to'liq to'g'rilangan matni.",
+  "6. Faqat aniq buyruq bo'lsa todo/note/reminder tanlang; ob-havo so'rovi bo'lsa weather; " +
+    "shubha bo'lsa chat qilib, tushunarli matnni corrected ga yozing.",
+  "7. corrected — foydalanuvchi aytgan gapning to'liq to'g'rilangan matni.",
 ].join('\n');
 
 export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
@@ -1412,12 +1451,12 @@ export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
   if (!obj || typeof obj !== 'object') return null;
 
   const type = String(obj.type || '').trim().toLowerCase();
-  if (!['todo', 'note', 'reminder', 'chat'].includes(type)) return null;
+  if (!['todo', 'note', 'reminder', 'weather', 'chat'].includes(type)) return null;
   const corrected = normalizeUzbekText(obj.corrected || obj.text || '');
-  if (type === 'chat') {
+  if (type === 'chat' || type === 'weather') {
     const text = corrected || normalizeUzbekText(fallbackTranscript);
     if (!text) return null;
-    return { type: 'chat', text, time: null, corrected: text };
+    return { type, text, time: null, corrected: text };
   }
 
   let item = normalizeUzbekText(obj.text || '');
@@ -1442,9 +1481,15 @@ export function parseVoiceIntentResponse(raw, fallbackTranscript = '') {
   };
 }
 
-async function callVoiceIntentModel(url, apiKey, model, messages) {
+async function callVoiceIntentModel(
+  url,
+  apiKey,
+  model,
+  messages,
+  maxTokens = VOICE_INTENT_MAX_TOKENS,
+) {
   const attempt = (withJsonFormat) => {
-    const body = { model, messages, temperature: 0, max_tokens: 900 };
+    const body = { model, messages, temperature: 0, max_tokens: maxTokens };
     if (withJsonFormat) body.response_format = { type: 'json_object' };
     return postJson(url, { Authorization: `Bearer ${apiKey}` }, body, 45000);
   };
@@ -1453,7 +1498,7 @@ async function callVoiceIntentModel(url, apiKey, model, messages) {
     if (!r.ok && (r.status === 400 || r.status === 422)) r = await attempt(false);
     const content = r.json?.choices?.[0]?.message?.content;
     if (r.ok && typeof content === 'string' && content.trim()) return content;
-    console.error(`Ovoz niyati AI xatosi (${model}): ${r.status} ${String(r.text).slice(0, 200)}`);
+    console.error(`Ovoz niyati AI xatosi (${model}): ${r.status} ${String(r.text).slice(0, 160)}`);
   } catch (err) {
     console.error(`Ovoz niyati AI bilan bog'lanish xatosi (${model}): ${err.message}`);
   }
@@ -1468,14 +1513,23 @@ export async function interpretVoiceTranscript(transcript) {
     { role: 'user', content: raw },
   ];
   if (OPENAI_API_KEY) {
-    const content = await callVoiceIntentModel(
-      `${OPENAI_BASE_URL}/chat/completions`,
-      OPENAI_API_KEY,
-      VOICE_INTENT_MODEL,
-      messages,
-    );
-    const parsed = parseVoiceIntentResponse(content, raw);
-    if (parsed) return parsed;
+    const candidates = [{ model: VOICE_INTENT_MODEL, maxTokens: VOICE_INTENT_MAX_TOKENS }];
+    for (const model of VOICE_INTENT_FALLBACK_MODELS) {
+      if (!candidates.some((c) => c.model === model)) {
+        candidates.push({ model, maxTokens: VOICE_INTENT_FALLBACK_MAX_TOKENS });
+      }
+    }
+    for (const c of candidates) {
+      const content = await callVoiceIntentModel(
+        `${OPENAI_BASE_URL}/chat/completions`,
+        OPENAI_API_KEY,
+        c.model,
+        messages,
+        c.maxTokens,
+      );
+      const parsed = parseVoiceIntentResponse(content, raw);
+      if (parsed) return parsed;
+    }
   }
   if (QWEN_API_KEY) {
     for (const base of QWEN_BASE_URLS) {
@@ -1484,6 +1538,7 @@ export async function interpretVoiceTranscript(transcript) {
         QWEN_API_KEY,
         QWEN_MODEL,
         messages,
+        400,
       );
       const parsed = parseVoiceIntentResponse(content, raw);
       if (parsed) return parsed;
@@ -3132,7 +3187,9 @@ Barcha eslatmalarni ko'rish uchun /notes yuboring.
       }
 
       // Pastki menyu tugmalari (🌤 Ob-havo, 📋 Vazifalar, ...)
-      const menuRoute = detectTextRoute(text);
+      const menuRoute =
+        detectTextRoute(text) ||
+        (fromVoice && voiceIntent?.type === 'weather' ? 'weather' : null);
       if (menuRoute) {
         delete gameSessions[chatId];
         await handleMenuRoute(chatId, menuRoute, msg);

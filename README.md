@@ -36,6 +36,8 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   tuzatib «✅ Tushundim: ...» deb ko'rsatadi va niyatni aniqlaydi.
 - Oddiy savol bo'lsa — tuzatilgan matn asosida AI javob beradi. Tipik buyruqlar esa
   to'g'ridan-to'g'ri bajariladi:
+  - «Bugungi ob-havo qanday?», «ob-havoni aytib bering», «ertaga havo qanday?» → jonli
+    ob-havo ma'lumoti yuboriladi;
   - «Vazifa qo'sh: ertaga doktorga borish» → vazifalar ro'yxatiga qo'shiladi;
   - «Yozib qo'y: ...» yoki «Yozuv qo'sh: ...» → yozuvlarga saqlanadi;
   - «Eslatib qo'y, soat 14:30 da dori ichish» → har kuni 14:30 ga eslatma qo'yiladi
@@ -159,6 +161,9 @@ Har bir chatga rejalashtirilgan xabar kuniga bir marta yuboriladi (`scheduledLas
 | `STT_LANGUAGE` | Ixtiyoriy til kodi (o'zbekcha uchun `uz`); bo'sh bo'lsa avtomatik aniqlanadi |
 | `STT_PROMPT` | Ovozni tanishga kontekst beruvchi so'zlar (bo'sh qoldirilsa `STT_LANGUAGE=uz` uchun standart o'zbekcha buyruq ro'yxati ishlatiladi; `STT_PROMPT=` bilan o'chirish mumkin) |
 | `VOICE_INTENT_MODEL` | Ovoz transkriptidan niyatni aniqlash modeli (standart: Groq'da `qwen/qwen3.8-27b`, aks holda `OPENAI_MODEL`) |
+| `VOICE_INTENT_MAX_TOKENS` | Niyatni aniqlash javobi uchun maks. tokenlar (standart `220`) |
+| `VOICE_INTENT_FALLBACK_MODELS` | Asosiy model limitga urilsa ishlatiladigan zaxira model(lar), vergul bilan (Groq'da standart `openai/gpt-oss-120b`; bo'sh qoldirib o'chirish mumkin) |
+| `OPENAI_MAX_TOKENS` | AI chat javobi uchun maks. tokenlar (standart `600`) |
 | `DIGEST_CHAT_IDS` | Obunachilar chat ID'lari (vergul bilan) |
 | `OWNER_NAME` | Xabarlarda ishlatiladigan ism (ixtiyoriy) |
 | `MORNING_TIME` | Ertalabki xabar vaqti (standart `06:30`) |
