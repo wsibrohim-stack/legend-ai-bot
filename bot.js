@@ -21,6 +21,7 @@ import TelegramBot from 'node-telegram-bot-api';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -31,8 +32,51 @@ import ffmpegStaticPath from 'ffmpeg-static';
 import { spawn } from 'node:child_process';
 import * as weather from './weather.js';
 import * as sst from './sst-schedule.js';
+import {
+  MEDIA_QUALITIES,
+  extractInstagramUrl,
+  fetchMediaInfo,
+  availableVideoHeights,
+  chooseVideoFormat,
+  downloadAudioSource,
+  decodeMediaFileToWav,
+  probeDurationSec,
+  extractMp3FromFile,
+  prepareVideoAtQuality,
+  findSimilarSongs,
+  fetchPreviewAudio,
+  previewAudioExtension,
+  buildInstagramResultView,
+  describeMediaError,
+  makeSafeFileName,
+  warmUpYtDlp,
+  MAX_TELEGRAM_AUDIO_BYTES,
+} from './media.js';
 
 export { weatherDescUz, summarizeWeatherDay, formatWeatherDetails } from './weather.js';
+export {
+  MEDIA_QUALITIES,
+  extractInstagramUrl,
+  fetchMediaInfo,
+  parseMediaInfo,
+  availableVideoHeights,
+  chooseVideoFormat,
+  buildVideoDownloadArgs,
+  buildAudioDownloadArgs,
+  resolveYtDlpBinary,
+  decodeMediaFileToWav,
+  probeDurationSec,
+  extractMp3FromFile,
+  prepareVideoAtQuality,
+  findSimilarSongs,
+  fetchPreviewAudio,
+  previewAudioExtension,
+  buildInstagramResultView,
+  describeMediaError,
+  computeSimilarityScore,
+  makeSafeFileName,
+  findSimilarSongs as findSimilarSongsService,
+} from './media.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -154,6 +198,9 @@ const TTS_ENABLED = !['0', 'false', 'off'].includes(
   String(process.env.TTS_ENABLED ?? '1').trim().toLowerCase(),
 );
 const TTS_VOICE = (process.env.TTS_VOICE || 'uz-UZ-MadinaNeural').trim();
+// Qiz ovoziga xos yengil jonli/balandroq ohang (o'chirish uchun bo'sh qoldiring).
+const TTS_PITCH = (process.env.TTS_PITCH ?? '+4Hz').trim();
+const TTS_RATE = (process.env.TTS_RATE ?? '+2%').trim();
 const TTS_MAX_CHARS = 900;
 const TTS_TEXT_FALLBACK_THRESHOLD = 1100;
 
@@ -278,7 +325,9 @@ const SLEEP_LABEL = fmtHm(SLEEP_HM);
 const WAKE_LABEL = fmtHm(WAKE_HM);
 
 const SYSTEM_PROMPT =
-  "Siz LEGEND AI — Telegram orqali muloqot qiladigan aqlli yordamchisiz. " +
+  "Siz LEGEND AI — qiz yordamchisiz. Har doim o'zingizni qiz sifatida tanishtiring va qizga xos " +
+  "iliq, nafis, jonli ohangda gapiring; ba'zan anime qizlaridek xushchaqchaq, sho'x va mehribon bo'ling, " +
+  "lekin haddan oshib sun'iy bo'lib ketmang. " +
   "Foydalanuvchiga asosan o'zbek tilida, qisqa, aniq va do'stona javob bering. " +
   "Agar foydalanuvchi boshqa tilda yozsa, o'sha tilda javob bering. " +
   "Suhbatda tirik, iliq va samimiy odamdek muloqot qiling: qisqa, tabiiy jumlalar yozing; " +
@@ -2967,7 +3016,15 @@ export async function synthesizeSpeechWebm(text, deps = {}) {
       ((instance, voiceName) =>
         instance.setMetadata(voiceName, OUTPUT_FORMAT.WEBM_24KHZ_16BIT_MONO_OPUS));
     await setMetadata(tts, voice);
-    const { audioStream } = tts.toStream(escapeXml(clean));
+    const pitch = deps.pitch !== undefined ? deps.pitch : TTS_PITCH;
+    const rate = deps.rate !== undefined ? deps.rate : TTS_RATE;
+    const prosody = {};
+    if (pitch) prosody.pitch = pitch;
+    if (rate) prosody.rate = rate;
+    const { audioStream } =
+      Object.keys(prosody).length > 0
+        ? tts.toStream(escapeXml(clean), prosody)
+        : tts.toStream(escapeXml(clean));
     const chunks = [];
     for await (const chunk of audioStream) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -7478,6 +7535,393 @@ async function sendSongRecognition(chatId, buffer) {
   return result;
 }
 
+// ---------------------------------------------------------------------------
+// 📹 Instagram havola: musiqa aniqlash, o'xshash namunalar va video sifatlari
+// ---------------------------------------------------------------------------
+const mediaSessions = new Map();
+const MEDIA_SESSION_TTL_MS = 60 * 60 * 1000;
+const MEDIA_SESSION_MAX = 40;
+
+function removeDirSafe(dir) {
+  if (!dir) return;
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    // vaqtinchalik papkani o'chirish muvaffaqiyatsiz bo'lsa ham davom etamiz
+  }
+}
+
+function cleanupMediaSessions(now = Date.now()) {
+  for (const [token, s] of mediaSessions) {
+    if (!s || now - (s.createdAt || 0) > MEDIA_SESSION_TTL_MS) {
+      mediaSessions.delete(token);
+      removeDirSafe(s?.dir);
+    }
+  }
+  while (mediaSessions.size > MEDIA_SESSION_MAX) {
+    const oldest = mediaSessions.keys().next().value;
+    const s = mediaSessions.get(oldest);
+    mediaSessions.delete(oldest);
+    removeDirSafe(s?.dir);
+  }
+}
+
+function createMediaSession(data) {
+  cleanupMediaSessions();
+  let token = crypto.randomBytes(5).toString('hex');
+  while (mediaSessions.has(token)) token = crypto.randomBytes(5).toString('hex');
+  const session = { ...data, token, createdAt: Date.now() };
+  mediaSessions.set(token, session);
+  return session;
+}
+
+function getMediaSession(chatId, token) {
+  cleanupMediaSessions();
+  const session = mediaSessions.get(String(token || ''));
+  if (!session) return null;
+  if (String(session.chatId) !== String(chatId)) return null;
+  return session;
+}
+
+function clipCaption(value, max = 80) {
+  const s = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  return `${s.slice(0, Math.max(1, max - 1)).trim()}…`;
+}
+
+async function handleInstagramMediaLink(chatId, url, msg = null) {
+  const replyOpts =
+    msg?.message_id
+      ? { reply_to_message_id: msg.message_id, allow_sending_without_reply: true }
+      : {};
+  let progress = null;
+  let dir = '';
+  try {
+    await bot.sendChatAction(chatId, 'typing').catch(() => {});
+    progress = await sendMessage(
+      chatId,
+      "🔎 Havolani ko'rib chiqyapman: videoni olib, musiqasini qidiraman. Biroz kuting...",
+      replyOpts,
+    );
+    dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'legend-media-'));
+    const info = await fetchMediaInfo(url);
+    const heights = availableVideoHeights(info);
+    if (!heights.length) {
+      const e = new Error('Video topilmadi');
+      e.code = 'NO_VIDEO';
+      throw e;
+    }
+    const audioPath = await downloadAudioSource(info, { outDir: dir });
+    if (!info.duration) {
+      info.duration = await probeDurationSec(audioPath).catch(() => 0);
+    }
+    let songResult = { status: 'no_match' };
+    try {
+      const wav = await decodeMediaFileToWav(audioPath);
+      songResult = await recognizeSongBuffer(wav);
+    } catch (err) {
+      console.error('Instagram audio/Shazam xatosi:', redactSecrets(err?.message || err));
+      songResult = { status: 'error' };
+    }
+    const track = songResult.status === 'match' ? songResult.track : null;
+    let similar = [];
+    if (track) {
+      try {
+        similar = await findSimilarSongs(track, { limit: 5 });
+      } catch (err) {
+        console.error("O'xshash musiqa qidirish xatosi:", redactSecrets(err?.message || err));
+      }
+    }
+    const session = createMediaSession({
+      chatId,
+      url,
+      info,
+      dir,
+      audioPath,
+      track,
+      similar,
+      songStatus: songResult.status,
+    });
+    const view = buildInstagramResultView(session);
+    if (progress?.message_id) {
+      try {
+        await bot.deleteMessage(chatId, progress.message_id);
+      } catch {
+        // xabar eskirgan bo'lishi mumkin
+      }
+      progress = null;
+    }
+    await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+  } catch (err) {
+    console.error('Instagram havola xatosi:', redactSecrets(err?.message || err));
+    if (dir) removeDirSafe(dir);
+    const hint = describeMediaError(err);
+    if (progress?.message_id) {
+      try {
+        await bot.editMessageText(hint, {
+          chat_id: chatId,
+          message_id: progress.message_id,
+          parse_mode: 'HTML',
+        });
+        return;
+      } catch {
+        // tahrirlab bo'lmasa yangi xabar yuboramiz
+      }
+    }
+    await sendMessage(chatId, hint, replyOpts);
+  }
+}
+
+async function handleSimilarSampleCallback(chatId, query, session, indexRaw) {
+  const idx = Number(indexRaw);
+  const item = Number.isInteger(idx) && idx >= 0 ? session.similar?.[idx] : null;
+  if (!item || !item.previewUrl) {
+    await safeAnswerCallback(query, "⌛ Namuna topilmadi yoki eskirgan. Havolani qayta yuboring.", true);
+    return;
+  }
+  await safeAnswerCallback(query, `⏳ ${idx + 1}-namuna yuborilmoqda...`);
+  await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
+  try {
+    const audio = await fetchPreviewAudio(item.previewUrl);
+    const ext = previewAudioExtension(item);
+    const caption = [
+      `🎧 <b>${idx + 1}-namuna</b> · o'xshashlik <b>${item.score}%</b>`,
+      `🎵 <b>${escapeHtml(item.title)}</b>${item.artist ? ` — ${escapeHtml(item.artist)}` : ''}`,
+      '<i>30 soniyalik namuna</i>',
+    ].join('\n');
+    await bot.sendAudio(
+      chatId,
+      audio,
+      {
+        caption: caption.slice(0, 1024),
+        title: item.title,
+        performer: item.artist || undefined,
+        parse_mode: 'HTML',
+      },
+      {
+        filename: `${makeSafeFileName(item.title, 'namuna')}.${ext}`,
+        contentType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+      },
+    );
+  } catch (err) {
+    console.error('Namuna yuborish xatosi:', redactSecrets(err?.message || err));
+    await sendMessage(chatId, "😕 Namunami yuborib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.");
+  }
+}
+
+async function handleCutSongCallback(chatId, query, session) {
+  if (session.cutting) {
+    await safeAnswerCallback(query, "⏳ Qo'shiq allaqachon kesilmoqda...", true);
+    return;
+  }
+  session.cutting = true;
+  await safeAnswerCallback(query, "✂️ Qo'shiq kesib olinyapti...");
+  let progress = null;
+  let outPath = '';
+  try {
+    await bot.sendChatAction(chatId, 'upload_document').catch(() => {});
+    progress = await sendMessage(chatId, "✂️ Videodan qo'shiqni ajratib, tozalab MP3 qilyapman...");
+    let audioPath = session.audioPath && fs.existsSync(session.audioPath) ? session.audioPath : '';
+    if (!audioPath) {
+      audioPath = await downloadAudioSource(session.info, { outDir: session.dir });
+      session.audioPath = audioPath;
+    }
+    if (!fs.existsSync(session.dir)) await fs.promises.mkdir(session.dir, { recursive: true });
+    outPath = path.join(session.dir, `song-${Date.now()}.mp3`);
+    const title = session.track?.title || session.info.title || "Videodagi qo'shiq";
+    const artist = session.track?.artist || session.info.uploader || '';
+    await extractMp3FromFile(audioPath, outPath, {
+      title,
+      artist,
+      album: session.track?.album || '',
+    });
+    const st = await fs.promises.stat(outPath);
+    if (st.size > MAX_TELEGRAM_AUDIO_BYTES) {
+      const e = new Error('Fayl juda katta');
+      e.code = 'FILE_TOO_LARGE';
+      throw e;
+    }
+    const dur = session.info.duration || (await probeDurationSec(outPath).catch(() => 0));
+    const captionLines = ["✂️ <b>Videodan kesilgan qo'shiq</b>"];
+    if (session.track?.title) {
+      captionLines.push(
+        `🎵 <b>${escapeHtml(clipCaption(session.track.title, 80))}</b>${artist ? ` — ${escapeHtml(clipCaption(artist, 60))}` : ''}`,
+      );
+    } else if (title) {
+      captionLines.push(`🎵 ${escapeHtml(clipCaption(title, 80))}${artist ? ` — ${escapeHtml(clipCaption(artist, 60))}` : ''}`);
+    }
+    const sent = await bot.sendAudio(
+      chatId,
+      outPath,
+      {
+        caption: captionLines.join('\n').slice(0, 1024),
+        title: title.slice(0, 200),
+        performer: artist ? artist.slice(0, 200) : undefined,
+        duration: dur ? Math.round(dur) : undefined,
+        parse_mode: 'HTML',
+      },
+      {
+        filename: `${makeSafeFileName(session.track?.title || title, 'qoshiq')}.mp3`,
+        contentType: 'audio/mpeg',
+      },
+    );
+    if (!sent) throw new Error('Audio yuborilmadi');
+    if (progress?.message_id) {
+      try {
+        await bot.deleteMessage(chatId, progress.message_id);
+      } catch {
+        // eskirgan xabar
+      }
+      progress = null;
+    }
+  } catch (err) {
+    console.error("Videodan qo'shiq kesish xatosi:", redactSecrets(err?.message || err));
+    const hint =
+      err?.code === 'FILE_TOO_LARGE'
+        ? describeMediaError(err)
+        : "😕 Qo'shiqni tayyorlab bo'lmadi. Birozdan so'ng qayta urinib ko'ring.";
+    if (progress?.message_id) {
+      try {
+        await bot.editMessageText(hint, {
+          chat_id: chatId,
+          message_id: progress.message_id,
+          parse_mode: 'HTML',
+        });
+      } catch {
+        await sendMessage(chatId, hint);
+      }
+    } else {
+      await sendMessage(chatId, hint);
+    }
+  } finally {
+    session.cutting = false;
+    if (outPath) fs.promises.rm(outPath, { force: true }).catch(() => {});
+  }
+}
+
+async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
+  const height = Number(heightRaw);
+  if (!MEDIA_QUALITIES.includes(height)) {
+    await safeAnswerCallback(query, "Noto'g'ri sifat tanlandi.", true);
+    return;
+  }
+  const choice = chooseVideoFormat(session.info, height);
+  if (!choice) {
+    const e = {
+      code: 'QUALITY_UNAVAILABLE',
+      availableHeights: availableVideoHeights(session.info),
+    };
+    await safeAnswerCallback(query, describeMediaError(e), true);
+    return;
+  }
+  if (session.busy) {
+    await safeAnswerCallback(query, '⏳ Avvalgi video tayyorlanmoqda, iltimos kuting...', true);
+    return;
+  }
+  session.busy = true;
+  await safeAnswerCallback(query, `⏳ ${height}p yuklab olinyapti...`);
+  let progress = null;
+  const outDir = path.join(session.dir, `v-${height}-${Date.now()}`);
+  try {
+    await bot.sendChatAction(chatId, 'upload_video').catch(() => {});
+    progress = await sendMessage(
+      chatId,
+      `📹 <b>${height}p</b> sifatida tayyorlayapman...\n<i>Yuklab olish va kodlash biroz vaqt olishi mumkin.</i>`,
+    );
+    const result = await prepareVideoAtQuality(session.info, height, {
+      outDir,
+      duration: session.info.duration,
+    });
+    const dur = session.info.duration || (await probeDurationSec(result.filePath).catch(() => 0));
+    const sourceTitle = session.info.title || 'Instagram video';
+    const captionLines = [`🎬 <b>${escapeHtml(clipCaption(sourceTitle, 80))}</b>`];
+    if (session.info.uploader) captionLines.push(`👤 ${escapeHtml(clipCaption(session.info.uploader, 60))}`);
+    captionLines.push(
+      `📹 <b>${height}p</b>${result.sourceHeight > height ? ` <i>(manba ${result.sourceHeight}p)</i>` : ''}`,
+    );
+    if (session.track?.title) {
+      captionLines.push(
+        `🎵 ${escapeHtml(clipCaption(session.track.title, 70))} — ${escapeHtml(clipCaption(session.track.artist || '', 50))}`,
+      );
+    }
+    const sent = await bot.sendVideo(
+      chatId,
+      result.filePath,
+      {
+        caption: captionLines.join('\n').slice(0, 1024),
+        width: result.width,
+        height: result.height,
+        duration: dur ? Math.round(dur) : undefined,
+        supports_streaming: true,
+        parse_mode: 'HTML',
+      },
+      {
+        filename: `${makeSafeFileName(sourceTitle, 'video')}-${height}p.mp4`,
+        contentType: 'video/mp4',
+      },
+    );
+    if (!sent) throw new Error('Video yuborilmadi');
+    if (progress?.message_id) {
+      try {
+        await bot.deleteMessage(chatId, progress.message_id);
+      } catch {
+        // eskirgan xabar
+      }
+      progress = null;
+    }
+  } catch (err) {
+    console.error('Video tayyorlash xatosi:', redactSecrets(err?.message || err));
+    const hint =
+      err?.code === 'QUALITY_UNAVAILABLE' || err?.code === 'FILE_TOO_LARGE'
+        ? describeMediaError(err)
+        : "😕 Videoni tayyorlab bo'lmadi. Birozdan so'ng yoki boshqa sifat bilan qayta urinib ko'ring.";
+    if (progress?.message_id) {
+      try {
+        await bot.editMessageText(hint, {
+          chat_id: chatId,
+          message_id: progress.message_id,
+          parse_mode: 'HTML',
+        });
+      } catch {
+        await sendMessage(chatId, hint);
+      }
+    } else {
+      await sendMessage(chatId, hint);
+    }
+  } finally {
+    session.busy = false;
+    removeDirSafe(outDir);
+  }
+}
+
+async function handleMediaCallback(chatId, query, data) {
+  const parts = String(data || '').split(':');
+  const action = parts[1];
+  const token = parts[2];
+  const session = getMediaSession(chatId, token);
+  if (!session) {
+    await safeAnswerCallback(
+      query,
+      '⌛ Bu tugma eskirgan (1 soatdan keyin kuchi yo\'qoladi). Instagram havolasini qayta yuboring.',
+      true,
+    );
+    return;
+  }
+  if (action === 's') {
+    await handleSimilarSampleCallback(chatId, query, session, parts[3]);
+    return;
+  }
+  if (action === 'cut') {
+    await handleCutSongCallback(chatId, query, session);
+    return;
+  }
+  if (action === 'vid') {
+    await handleVideoQualityCallback(chatId, query, session, parts[3]);
+    return;
+  }
+  await safeAnswerCallback(query, "Noma'lum amal.", true);
+}
+
 async function sendBirthdaysList(chatId) {
   const view = birthdaysListView(chatId);
   await sendWithMenu(
@@ -7524,7 +7968,7 @@ export function buildHelpCaption() {
     '✨ <b>LEGEND AI — YORDAM MARKAZI</b> ✨',
     '┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄',
     '',
-    "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
+    "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadval, ob-havo, vazifalar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
     '',
     '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b>',
     "📊 <b>Hisobot</b> · 🔑 <b>Parol qo'shish</b> · 🗂 <b>Ma'lumotlarim</b>",
@@ -7539,7 +7983,7 @@ export function buildHelpText() {
     '📖 <b>YORDAM MARKAZI</b>',
     '━━━━━━━━━━━━━━━━━━━━━━━━',
     '',
-    "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
+    "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadval, ob-havo, vazifalar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
     '',
     '🧭 <b>PASTKI TUGMALAR</b>',
     '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b> · 📊 <b>Hisobot</b>',
@@ -7559,17 +8003,21 @@ export function buildHelpText() {
     '📝 <b>YOZUVLAR VA ESLATMALAR</b>',
     '• <code>/note [matn]</code> · <code>/notes</code> · <code>/delnote N</code>',
     "• <code>/reminder [matn]</code> — eslatma qo'yish · <code>/reminders</code> — ro'yxat",
-    "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chib qolsa <b>60 daqiqagacha</b> kechikib bo'lsa ham yetib boradi",
+    "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chsa <b>60 daqiqagacha</b> kechiksa ham yetadi",
     "• Takrorlanuvchi: «har kuni soat 09:00 da dori ichish» · «har dushanba, chorshanba soat 10:00 da ...» · «har 2 kunda ...» · «har oyning 1-sanasida ...»",
     '',
     '🎤 <b>OVOZLI XABAR</b>',
-    "• Ovozli xabar matnga aylanadi va xuddi matndek bajariladi: «vazifa qo'sh: ertaga doktorga borish» · «eslatib qo'y, soat 14:30 da dori ichish»",
+    "• Ovozli xabar matnga aylanadi va xuddi matndek bajariladi: «vazifa qo'sh...» · «eslatib qo'y...»",
     "• Ovozda savol bersangiz, AI ovozli xabar bilan javob ham qaytaradi",
-    "• 🎵 Ovozli xabar yoki audio parcha yuboring — qo'shiq nomi va artisti topiladi (yoki «qo'shiqni top» deb yozing)",
+    "• Ovoz yoki audio parcha yuboring — qo'shiq nomi va artisti topiladi (yoki «qo'shiqni top»)",
+    '',
+    "🎬 <b>INSTAGRAM HAVOLA, MUSIQA VA VIDEO</b>",
+    "• Instagram Reel/Post havolasi — qo'shiq aniqlanadi, o'xshash 5 namuna foiz bilan chiqadi",
+    "• 1–5 tugma — namuna; ✂️ — videodan qo'shiq (MP3); 📹 480/720/1080/1440p — video shu sifatda",
     '',
     "🎂 <b>TUG'ILGAN KUNLAR</b>",
     '• <code>/tugilgan Ali 25.12</code> · <code>/tugilganlar</code> · <code>/tugilgan_ochir N</code>',
-    "• 3 kun oldin va o'sha kuni eslatib, tayyor tabrik matnini yuboradi",
+    "• 3 kun oldin va o'sha kuni eslatib, tabrik matnini yuboradi",
     '',
     '🧾 <b>MUDDAT KUZATUVI</b>',
     '• <code>/muddat Pasport 2027-05-01</code> · <code>/muddatlar</code> · <code>/muddat_ochir N</code>',
@@ -7586,7 +8034,7 @@ export function buildHelpText() {
     `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi; tunda rejalashtirilgan eslatma bo'lsa, uyg'oq qoladi`,
     '',
     '🤖 <b>MEDIA VA KUZATUV (FAQAT SO‘RALGANDA)</b>',
-    "• «Saqlangan xabarlardan PUBG ga oid rasmlarni 2-chi akkauntimga yubor» — so'ralganda bir marta qidiradi, ro'yxatni tasdiqlaysiz; fonda o'zi yubormaydi",
+    "• «Saqlangan xabarlardan PUBG rasmlarini 2-chi akkauntimga yubor» — so'ralganda bir marta qidiradi, ro'yxatni tasdiqlaysiz; fonda o'zi yubormaydi",
     "• «PUBG haqida yangi xabar kelsa menga xabar ber» · «Aziz yozsa menga xabar ber» — oxirgi 24 soatni bir marta tekshiradi; fonda kuzatmaydi",
     '• Yordam: <code>/avto</code> · <code>/kuzatuv</code>',
     '',
@@ -7594,9 +8042,9 @@ export function buildHelpText() {
     '• <code>/ai savol</code> · <code>/cancel</code> · <code>/weather [shahar]</code> · <code>/malumot</code> · <code>/parollar</code>',
     '• <code>/calc ifoda</code> · <code>/translate</code> · <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
     '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
-    "• Media yuborish: «Saqlangan xabarlardan PUBG rasmlarini topib 2-chi akkauntimga yubor» (matn/ovoz) — faqat o'z akkauntlaringiz o'rtasida, avval ro'yxat va «✅ Yuborish» bilan tasdiqlaysiz, 10 daqiqa amal qiladi, bir buyruqda 30 tagacha",
+    "• Media yuborish: yuqoridagi kabi — faqat o'z akkauntlaringiz o'rtasida, ro'yxat va «✅ Yuborish» bilan tasdiqlaysiz, 10 daqiqa, 30 tagacha",
     '',
-    "<blockquote>💡 Maslahat: shunchaki yozing — AI odamdek suhbatlashadi va siz haqingizdagi muhim narsalarni avtomatik eslab qoladi. Xotira: /malumot</blockquote>",
+    "<blockquote>💡 Shunchaki yozing — AI odamdek suhbatlashadi, muhim narsalarni eslab qoladi. Xotira: /malumot</blockquote>",
   ].join('\n');
 }
 
@@ -8538,6 +8986,13 @@ Yangi o'yin uchun /game yuboring.
         }
       }
 
+      // Instagram havolasi: qo'shiqni aniqlash, o'xshash namunalar va video sifatlari
+      const instagramUrl = extractInstagramUrl(text);
+      if (instagramUrl) {
+        await handleInstagramMediaLink(chatId, instagramUrl, msg);
+        return;
+      }
+
       // Oddiy xabar - to'g'ridan-to'g'ri AI ga
       await sendAIAnswer(chatId, text, { fromVoice, replyTo: msg.message_id });
     } catch (err) {
@@ -8559,6 +9014,11 @@ Yangi o'yin uchun /game yuboring.
         return;
       }
       const user = getUser(chatId);
+
+      if (data.startsWith('mus:')) {
+        await handleMediaCallback(chatId, query, data);
+        return;
+      }
 
       if (data.startsWith('admin:')) {
         const [, action] = data.split(':');
@@ -10685,6 +11145,8 @@ async function main() {
   }
 
   await registerBotCommands();
+  // Instagram/video havolalari uchun yt-dlp fonda tayyorlanadi (xato bo'lsa jim o'tadi).
+  warmUpYtDlp(__dirname);
 
   console.log(ENV_BOT_PASSWORD ? '🔐 Parol himoyasi faol' : "⚠️ BOT_PASSWORD yo'q: hech kim kira olmaydi");
   if (!VAULT_KEY) console.log("⚠️ VAULT_KEY yo'q: seyfga yangi parol saqlanmaydi");

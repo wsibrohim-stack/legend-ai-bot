@@ -26,8 +26,11 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - AI javoblari endi «🤔 O'ylayapman...» va «🤖 AI javobi:» sarlavhalarisiz keladi: avval
   «yozmoqda...» indikatori ko'rinadi, javob 2–3 ta qisqa xabarga bo'linib, birinchisi
   savolingizga reply qilib yuboriladi. Pastki menyu tugmalari avvalgidek qoladi.
-- AI uslubi samimiy va tirik odamdek: qisqa tabiiy jumlalar, sizning uslubingizga (sen/siz,
-  qisqa/uzun) moslashadi, ortiqcha ro'yxat va qolip javoblardan qochadi.
+- AI o'zini **qiz yordamchi** sifatida tanishtiradi: iliq, nafis, jonli va ba'zan anime
+  qizlaridek xushchaqchaq ohangda, lekin sun'iy bo'lmagan tabiiy uslubda. Uslub samimiy va
+  tirik odamdek: qisqa tabiiy jumlalar, sizning uslubingizga (sen/siz, qisqa/uzun)
+  moslashadi, ortiqcha ro'yxat va qolip javoblardan qochadi. Ovozli javob ham qiz ovozida
+  (yengil jonli ohang bilan) beriladi.
 - **Avtomatik xotira:** suhbatda siz haqingizdagi barqaror faktlar (ism, shahar, kasb,
   o'qish, oila, qiziqishlar, odatlar, rejalar) AI orqali ajratib olinadi va shifrlangan
   «Ma'lumotlarim» bazasiga o'zingiz qo'shgan ma'lumotlar qatorida saqlanadi. Har suhbatda
@@ -85,7 +88,9 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - **Ovozli javob (TTS):** `msedge-tts` (Microsoft Edge TTS) orqali matn o'zbekcha nutqqa
   aylantiriladi, `ffmpeg-static` bilan OGG/Opus ga o'girilib, Telegram ovozli xabari
   sifatida yuboriladi. `TTS_VOICE` bilan ovoz tanlanadi (masalan `uz-UZ-SardorNeural`),
-  `TTS_ENABLED=0` bilan o'chiriladi. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
+  `TTS_ENABLED=0` bilan o'chiriladi. Qiz ovoziga xos jonli ohang uchun `TTS_PITCH`
+(standart `+4Hz`) va `TTS_RATE` (standart `+2%`) ishlatiladi; kerak bo'lmasa bo'sh
+qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
   qoladi; TTS xato bersa, bot avtomatik matnga qaytadi. Parol/seyf/admin rejimlarida
   ovozli kiritish va ovozli javob ishlamaydi.
 - Ovozli xabar hajmi 20 MB gacha (Telegram bot API chegarasi).
@@ -181,6 +186,30 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - Audio fayl saqlanmaydi; faqat aniqlash uchun Shazam xizmatiga yuboriladi.
   **Parol/seyf/admin rejimlarida** ovozli xabar va audio qabul qilinmaydi — bu
   bosqichlarda ma'lumot faqat matn ko'rinishida kiritiladi.
+
+## 📹 Instagram havola, o'xshash musiqa va video sifatlari
+
+- Instagram Reel/Post havolasi (masalan `https://www.instagram.com/reel/...`) yuborilsa,
+  bot videoni **yt-dlp** orqali tekshiradi, audiosini yuklab oladi va Shazam orqali
+  qo'shiqni aniqlaydi. Public postlar uchun login/cookie talab qilinmaydi.
+- Aniqlangan qo'shiqqa **o'xshash 5 ta musiqa namunasi** (Deezer, zaxira — iTunes)
+  o'xshashlik foizi bilan chiqadi (masalan `1. 94% — Starboy — The Weeknd`).
+  Foiz bir xil artist (91–99%) va o'xshash artistlarga (76–92%) qarab hisoblanadi.
+- Natija xabarida **6 ta asosiy tugma**: `1) 94%` … `5) 82%` (har biri 30 soniyalik
+  MP3/M4A namunasini yuboradi) va `✂️ Videodan qo'shiqni kesib ber` (videodan to'liq
+  qo'shiqni ajratib, balandlikni tekislab 192 kbps MP3 qilib yuboradi).
+- Ularning tagida **4 ta sifat tugmasi**: `📹 480p`, `📹 720p`, `📹 1080p`, `📹 1440p`.
+  Video tanlangan sifatda H.264/AAC MP4 qilib yuboriladi:
+  - aynan shu sifat mavjud bo'lsa — eng yuqori bitrate'li oqim olinadi;
+  - pastroq sifat so'ralsa — undan yuqori eng yaqin oqim ffmpeg bilan kichraytiriladi
+    (masalan 720p manbadan 480p);
+  - manbada undan yuqori sifat bo'lmasa — «bunday sifat yo'q» deb mavjudlari aytiladi;
+  - hajm 45 MB dan oshsa, bitrate cheklanadi; baribir sig'masa pastroq sifat taklif etiladi.
+- Qo'shiq aniqlanmasa ham kesish va video sifat tugmalari ko'rinadi. Tugmalar 1 soat
+  amal qiladi (video fayllari vaqtinchalik papkada, keyin o'chiriladi).
+- **yt-dlp** npm'ga bog'liq emas: `YTDLP_PATH` berilmasa, bot ishga tushganda GitHub'dan
+  mos binary'ni (`yt-dlp_linux` / `yt-dlp_macos` / `yt-dlp.exe`) fonda yuklab, keshga
+  saqlaydi (`YTDLP_CACHE_DIR`, standart `os.tmpdir()/legend-bin`). `ffmpeg-static` ishlatiladi.
 
 ## 🗂 Shaxsiy ma'lumotlar
 
