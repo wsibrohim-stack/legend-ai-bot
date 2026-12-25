@@ -1954,16 +1954,11 @@ export function buildSecurityReport(nowInfo = sst.tashkentNow()) {
     '🛡 <b>XAVFSIZLIK VA BARQARORLIK HISOBOTI</b>',
     `<i>${escapeHtml(sst.formatUzDate(nowInfo, true))} · ${String(nowInfo?.time || '')} (Toshkent)</i>`,
     '',
-    `<blockquote>🤖 Holat: <b>ishlayapti ✅</b>\n` +
-      `⏱ Uptime: <b>${formatDurationUz(uptimeMs)}</b> · Jami ishga tushish: <b>${starts}</b>\n` +
-      `💾 Xotira: <b>${rssMb} MB</b> (heap ${heapMb} MB)\n` +
-      `☁️ Holat saqlash: ${saveFail24 > 0 ? '⚠️' : '✅'} oxirgi: ${escapeHtml(formatTashkentClock(monitorState.lastSaveOkAt))} · xato (24s): <b>${saveFail24}</b>\n` +
+    `<blockquote>🤖 Holat: <b>ishlayapti ✅</b> · uptime <b>${formatDurationUz(uptimeMs)}</b> · ishga tushish: <b>${starts}</b>\n` +
+      `💾 Xotira: <b>${rssMb} MB</b> (heap ${heapMb} MB) · saqlash: ${saveFail24 > 0 ? '⚠️' : '✅'} ${escapeHtml(formatTashkentClock(monitorState.lastSaveOkAt))} (xato: ${saveFail24})\n` +
       `🔐 Shifrlash: ${
-        STATE_CIPHER_KEY
-          ? '✅ AES-256-GCM (tgLog, chatLog)'
-          : "⚠️ o'chirilmagan (VAULT_KEY yo'q)"
-      }\n` +
-      `📱 Userbot: oxirgi sinxron: ${escapeHtml(formatTashkentClock(monitorState.lastSyncOkAt))} · xato (24s): <b>${syncFail24}</b></blockquote>`,
+        STATE_CIPHER_KEY ? '✅ AES-256-GCM' : "⚠️ o'chirilmagan (VAULT_KEY yo'q)"
+      } · 📱 Userbot: ${escapeHtml(formatTashkentClock(monitorState.lastSyncOkAt))} (xato: ${syncFail24})</blockquote>`,
     '',
     `📋 <b>24 soatdagi voqealar (${events.length} ta)</b>`,
   ];
@@ -1995,7 +1990,7 @@ export function buildSecurityReport(nowInfo = sst.tashkentNow()) {
   }
   lines.push(
     '',
-    `⏰ <i>Keyingi avtomatik hisobot: har kuni ${SECURITY_REPORT_LABEL} da (faqat egasi hisoblariga).</i>`,
+    `⏰ <i>Keyingi hisobot: har kuni ${SECURITY_REPORT_LABEL} (faqat egasiga).</i>`,
   );
   return lines.join('\n');
 }
@@ -3320,9 +3315,9 @@ function lessonLineHtml(item, index, status = '') {
 const CHAT_LOG_DAYS = 7;
 const CHAT_LOG_MAX_PER_KEY = 400;
 const CHAT_SUMMARY_PROMPT =
-  "Quyidagi Telegram suhbat yozuvidan foydalanuvchi uchun qisqa mazmun tayyorla. " +
-  "2-5 ta punktda o'zbek tilida: nima haqida suhbatlashilgani, muhim gaplar, kelishuvlar va vazifalar. " +
-  "Har bir punkt «• » bilan boshlansin. Faqat mazmunni yoz, sarlavha va ortiqcha izohlarsiz. " +
+  "Quyidagi Telegram suhbat yozuvidan foydalanuvchi uchun juda qisqa mazmun tayyorla. " +
+  "2-3 ta qisqa punktda o'zbek tilida: nima haqida suhbatlashilgani, muhim gaplar, kelishuvlar va vazifalar. " +
+  "Har bir punkt «• » bilan boshlansin va 1 qatordan (100 belgidan) oshmasin. Faqat mazmunni yoz, sarlavha va ortiqcha izohlarsiz. " +
   "Sonlar va vaqtlarni raqam bilan yozing.";
 
 function pruneChatLog(now = sst.tashkentNow()) {
@@ -3376,11 +3371,11 @@ export async function buildChatSummary(chatId, dateIso) {
   // Shaxsiy suhbat faqat ishonchli API'ga (OpenAI/Groq yoki Qwen) yuboriladi.
   if (OPENAI_API_KEY) summary = await callOpenAI(messages);
   if (!summary && QWEN_API_KEY) summary = await callQwen(messages);
-  if (summary) return normalizeUzbekNumbers(String(summary).trim()).slice(0, 1200);
+  if (summary) return normalizeUzbekNumbers(String(summary).trim()).slice(0, 600);
   const userLines = entries
     .filter((e) => e.role === 'user')
-    .slice(-6)
-    .map((e) => `• ${shortText(e.text, 140)}`);
+    .slice(-4)
+    .map((e) => `• ${shortText(e.text, 110)}`);
   return userLines.join('\n');
 }
 
@@ -3389,9 +3384,9 @@ export async function buildChatSummary(chatId, dateIso) {
 // ---------------------------------------------------------------------------
 const PERSONAL_TG_SUMMARY_PROMPT =
   "Quyida foydalanuvchining shaxsiy Telegram yozishmalari (bir kunga tegishli, foydalanuvchining hisoblaridan) berilgan. " +
-  "Ular asosida o'zbek tilida qisqa hisobot tayyorla: foydalanuvchi kimlar bilan yozishgan va nima haqida gaplashilgan. " +
+  "Ular asosida o'zbek tilida juda qisqa hisobot tayyorla: foydalanuvchi kimlar bilan yozishgan va nima haqida gaplashilgan. " +
   "Har bir muhim odam yoki guruh uchun alohida punkt: «• Ism: ...». Muhim kelishuvlar, va'dalar (masalan «hop», «mayli», «ertaga» kabi gaplar), topshiriqlar va sanalarni albatta eslatib o't. " +
-  "3-8 ta punkt, sarlavhasiz va ortiqcha izohlarsiz, har biri «• » bilan boshlansin. Sonlar, vaqt va sanalarni raqam bilan yozing. " +
+  "3-4 ta punkt, sarlavhasiz va ortiqcha izohlarsiz, har biri «• » bilan boshlansin va 1 qatordan (110 belgidan) oshmasin. Sonlar, vaqt va sanalarni raqam bilan yozing. " +
   "Faqat berilgan matnga tayan, o'zingdan ma'lumot qo'shma. Muhim narsa bo'lmasa ham eng asosiy mavzuni qisqa yoz.";
 const PERSONAL_TG_PROMISES_PROMPT =
   "Quyida foydalanuvchining kecha yozgan gaplari (shaxsiy Telegram yozishmalari va bot bilan suhbati) berilgan. " +
@@ -3550,18 +3545,18 @@ function buildTgTranscript(threads) {
 function buildFallbackTgSummary(threads) {
   const multiAccount = new Set(threads.map((t) => t.account)).size > 1;
   const lines = [];
-  for (const th of threads.slice(0, 12)) {
+  for (const th of threads.slice(0, 6)) {
     const msgs = th.messages;
     const last = msgs[msgs.length - 1];
     const mine = msgs.filter((m) => m.out).length;
     const who = last?.out ? 'Siz' : last?.sender || 'Ular';
     const acc = multiAccount ? ` [${th.account}]` : '';
     lines.push(
-      `• ${th.title}${th.username ? ` (@${th.username})` : ''}${acc} — ${msgs.length} ta xabar (sizdan ${mine} ta); oxirgi yozgan ${who}: «${tgClip(last?.text || '', 120)}»`,
+      `• ${th.title}${th.username ? ` (@${th.username})` : ''}${acc} — ${msgs.length} ta xabar (sizdan ${mine} ta); oxirgi yozgan ${who}: «${tgClip(last?.text || '', 80)}»`,
     );
   }
-  if (threads.length > 12) lines.push(`• … va yana ${threads.length - 12} ta suhbat`);
-  return normalizeUzbekNumbers(lines.join('\n')).slice(0, 1600);
+  if (threads.length > 6) lines.push(`• … va yana ${threads.length - 6} ta suhbat`);
+  return normalizeUzbekNumbers(lines.join('\n')).slice(0, 900);
 }
 
 /** Kungi shaxsiy Telegram yozishmalari bo'yicha qisqa AI hisoboti (AI bo'lmasa ro'yxat). */
@@ -3580,7 +3575,7 @@ export async function buildPersonalTelegramSummary(dateIso, source = tgLog) {
   if (summary) {
     return normalizeUzbekNumbers(String(summary).trim())
       .replace(/\n{3,}/g, '\n\n')
-      .slice(0, 1800);
+      .slice(0, 900);
   }
   return buildFallbackTgSummary(threads);
 }
@@ -5548,9 +5543,10 @@ export function formatDigest({
   lines.push('');
   if (remindersList.length > 0) {
     lines.push(`⏰ <b>Bugungi eslatmalar (${remindersList.length} ta):</b>`);
-    for (const r of remindersList) {
-      lines.push(`• <b>${escapeHtml(r.time)}</b> — ${escapeHtml(r.text)}`);
+    for (const r of remindersList.slice(0, 6)) {
+      lines.push(`• <b>${escapeHtml(r.time)}</b> — ${escapeHtml(shortText(r.text, 60))}`);
     }
+    if (remindersList.length > 6) lines.push(`… va yana ${remindersList.length - 6} ta`);
   } else {
     lines.push("⏰ <b>Bugungi eslatmalar:</b> yo'q");
   }
@@ -5559,23 +5555,25 @@ export function formatDigest({
   const pending = todoList.filter((t) => t && !t.done);
   if (pending.length > 0) {
     lines.push(`📋 <b>Vazifalar (${pending.length} ta):</b>`);
-    pending.slice(0, 15).forEach((t, i) => {
-      lines.push(`${i + 1}. ${escapeHtml(t.text)}`);
+    pending.slice(0, 7).forEach((t, i) => {
+      lines.push(`${i + 1}. ${escapeHtml(shortText(t.text, 80))}`);
     });
-    if (pending.length > 15) lines.push(`… va yana ${pending.length - 15} ta vazifa`);
+    if (pending.length > 7) lines.push(`… va yana ${pending.length - 7} ta vazifa`);
   } else {
     lines.push("📋 <b>Vazifalar:</b> hozircha yo'q");
     lines.push("➕ Qo'shish uchun: <code>/todo vazifa matni</code>");
   }
-  if (chatSummary) {
+  const chatBrief = compactSummary(chatSummary, 380, 3);
+  if (chatBrief) {
     lines.push('');
     lines.push('💬 <b>Kechagi suhbatlaringiz:</b>');
-    lines.push(escapeHtml(chatSummary));
+    lines.push(escapeHtml(chatBrief));
   }
-  if (personalSummary) {
+  const tgBrief = compactSummary(personalSummary, 460, 3);
+  if (tgBrief) {
     lines.push('');
     lines.push('📱 <b>Kechagi Telegram yozishmalaringiz:</b>');
-    lines.push(escapeHtml(personalSummary));
+    lines.push(escapeHtml(tgBrief));
   }
   lines.push('');
   lines.push('💪 Yaxshi va samarali kun tilayman!');
@@ -5689,6 +5687,55 @@ function reportWeatherBlock(weatherData) {
   return lines.join('\n');
 }
 
+/** AI xulosasini hisobot uchun qisqartiradi: ko'pi `maxLines` qator va `maxChars` belgi. */
+export function compactSummary(text, maxChars = 400, maxLines = 3) {
+  const raw = String(text ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!raw) return '';
+  const sourceLines = raw
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const limit = Math.max(20, Number(maxChars) || 400);
+  const lineLimit = Math.max(1, Number(maxLines) || 3);
+  const picked = [];
+  let length = 0;
+  let truncated = false;
+  for (const line of sourceLines) {
+    if (picked.length >= lineLimit) {
+      truncated = true;
+      break;
+    }
+    const room = limit - length - (picked.length ? 1 : 0);
+    if (room <= 10) {
+      truncated = true;
+      break;
+    }
+    if (line.length <= room) {
+      picked.push(line);
+      length += (picked.length > 1 ? 1 : 0) + line.length;
+      continue;
+    }
+    const textRoom = room - 1;
+    let cut = line.slice(0, Math.max(1, textRoom));
+    const sp = cut.lastIndexOf(' ');
+    if (sp > cut.length * 0.55) cut = cut.slice(0, sp);
+    cut = cut.replace(/[\s.,;:•\-–—]+$/u, '');
+    if (cut) {
+      picked.push(`${cut}…`);
+      length += (picked.length > 1 ? 1 : 0) + cut.length + 1;
+    }
+    truncated = false; // allaqachon «…» qo'yildi
+    break;
+  }
+  if (!picked.length) return '';
+  if (truncated && !picked[picked.length - 1].endsWith('…')) {
+    picked[picked.length - 1] += '…';
+  }
+  return picked.join('\n');
+}
+
 export function buildDailyReport(
   chatId,
   nowInfo = null,
@@ -5707,54 +5754,61 @@ export function buildDailyReport(
   const rems = (reminders[key] || []).slice().sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const noteList = notes[key] || [];
   const lessonRow = (it) =>
-    `<code>${escapeHtml(it.start || '')}</code>  ${escapeHtml(it.subject || '—')}` +
+    `<code>${escapeHtml(it.start || '')}</code> ${escapeHtml(it.subject || '—')}` +
     (it.room ? ` <i>(${escapeHtml(it.room)})</i>` : '');
   const list = (items, max, row) => {
     const rows = items.slice(0, max).map(row);
-    if (items.length > max) rows.push(`<i>yana ${items.length - max} ta</i>`);
+    if (items.length > max) rows.push(`<i>+ yana ${items.length - max} ta</i>`);
     return rows.join('\n');
   };
 
-  const blocks = [`📊 <b>KUNLIK HISOBOT</b>\n<i>${escapeHtml(sst.formatUzDate(now, true))} · ${pad2(now.hour)}:${pad2(now.minute)}</i>`];
+  const blocks = [
+    `📊 <b>KUNLIK HISOBOT</b> · <i>${escapeHtml(sst.formatUzDate(now, true))} ${pad2(now.hour)}:${pad2(now.minute)}</i>`,
+  ];
 
+  const top = [];
   if (WEATHER_ENABLED && weatherData) {
     const w = weatherData;
     let text = `🌤 <b>${escapeHtml(WEATHER_CITY)}: ${w.temp ?? '—'}°C</b>, ${escapeHtml(w.condition || '')}`;
-    if (w.tomorrow) text += `\nErtaga: ${w.tomorrow.min ?? '—'}…${w.tomorrow.max ?? '—'}°C, yog'in ${w.tomorrow.rain ?? 0}%`;
-    blocks.push(text);
+    if (w.tomorrow) {
+      text += ` · ertaga ${w.tomorrow.min ?? '—'}…${w.tomorrow.max ?? '—'}°C, ${w.tomorrow.rain ?? 0}%`;
+    }
+    top.push(text);
   }
   const currencyLine = currencyData ? formatCurrencyLine(currencyData) : '';
-  if (currencyLine) blocks.push(currencyLine);
+  if (currencyLine) top.push(currencyLine);
+  if (top.length) blocks.push(top.join('\n'));
 
   if (allTodos.length) {
-    let text = `✅ <b>Vazifalar: ${done}/${allTodos.length}</b>\n${progressBar(done, allTodos.length, 8)}`;
-    if (pending.length) text += `\n${list(pending, 5, (t) => `• ${escapeHtml(shortText(t.text, 80))}`)}`;
+    let text = `✅ <b>Vazifalar: ${done}/${allTodos.length}</b> ${progressBar(done, allTodos.length, 6)}`;
+    if (pending.length) text += `\n${list(pending, 3, (t) => `• ${escapeHtml(shortText(t.text, 60))}`)}`;
     blocks.push(text);
   }
 
   const lessons = sst.lessonsFor(sched, now);
-  if (lessons.length) blocks.push(`📚 <b>Bugungi darslar</b>\n${lessons.map(lessonRow).join('\n')}`);
+  if (lessons.length) blocks.push(`📚 <b>Bugun (${lessons.length} ta):</b>\n${list(lessons, 3, lessonRow)}`);
 
   const next = sst.lessonsFor(sched, tomorrow);
-  const nextText = !sched ? "Jadval yuklanmadi" : next.length ? next.map(lessonRow).join('\n') : "Dars yo'q 🎉";
+  const nextText = !sched ? 'Jadval yuklanmadi' : next.length ? next.map(lessonRow).join('\n') : "Dars yo'q 🎉";
   blocks.push(`➡️ <b>Ertaga, ${sst.dayTitle(tomorrow.weekday)}</b>\n<blockquote expandable>${nextText}</blockquote>`);
 
   if (rems.length) {
-    blocks.push(`⏰ <b>Eslatmalar</b>\n${list(rems, 5, (r) => `<code>${escapeHtml(r.time)}</code>  ${escapeHtml(shortText(r.text, 80))}`)}`);
+    blocks.push(
+      `⏰ <b>Eslatmalar (${rems.length} ta):</b>\n${list(rems, 3, (r) => `<code>${escapeHtml(r.time)}</code> ${escapeHtml(shortText(r.text, 50))}`)}`,
+    );
   }
   if (noteList.length) {
-    blocks.push(`📝 <b>So'nggi yozuvlar</b>\n${list(noteList.slice(-3).reverse(), 3, (n) => `• ${escapeHtml(shortText(String(n.text || '').replace(/\n/g, ' '), 80))}`)}`);
+    const lastNote = noteList[noteList.length - 1];
+    blocks.push(
+      `📝 <b>So'nggi yozuv:</b> ${escapeHtml(shortText(String(lastNote?.text || '').replace(/\n/g, ' '), 70))}`,
+    );
   }
-  if (chatSummary) {
-    blocks.push(`💬 <b>Bugungi suhbatlaringiz</b>\n${escapeHtml(chatSummary)}`);
-  }
-  if (personalSummary) {
-    blocks.push(`📱 <b>Bugungi Telegram yozishmalaringiz</b>\n${escapeHtml(personalSummary)}`);
-  }
+  const chatBrief = compactSummary(chatSummary, 360, 3);
+  if (chatBrief) blocks.push(`💬 <b>Bugungi suhbatlaringiz:</b>\n${escapeHtml(chatBrief)}`);
+  const tgBrief = compactSummary(personalSummary, 460, 3);
+  if (tgBrief) blocks.push(`📱 <b>Bugungi Telegram yozishmalaringiz:</b>\n${escapeHtml(tgBrief)}`);
 
-  const q = randomQuote();
-  blocks.push(`<blockquote>${escapeHtml(q.text)}\n— ${escapeHtml(q.author)}</blockquote>`);
-  blocks.push(`🌙 <b>Uyqu rejimi:</b> ${SLEEP_LABEL}–${WAKE_LABEL} (tunda uxlayman)`);
+  blocks.push(`🌙 <b>Uyqu rejimi:</b> ${SLEEP_LABEL}–${WAKE_LABEL}`);
   return blocks.join('\n\n');
 }
 
