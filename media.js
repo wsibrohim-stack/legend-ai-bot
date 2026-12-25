@@ -283,13 +283,51 @@ export function parseMediaInfo(raw, fallbackUrl = '') {
   };
 }
 
+const YTDLP_IMPERSONATE_FALLBACKS = ['chrome', 'chrome-136'];
+
+function isRetryableYtDlpError(err) {
+  const msg = `${err?.code || ''} ${err?.message || ''} ${err?.stderr || ''}`.toLowerCase();
+  if (/http error (400|401|404|410)|private|not available|does not exist|unsupported url|login required|checkpoint/.test(msg)) {
+    return false;
+  }
+  return /(429|too many requests|403|forbidden|unable to download|connection|econn|socket|tls|ssl|http error 5\d\d|temporarily|try again|rate.?limit)/i.test(msg);
+}
+
+/**
+ * yt-dlp ni ishga tushiradi; 429/403/tarmoq xatosida brauzer TLS impersonatsiyasi
+ * bilan qayta urinadi (Instagram ba'zi server IP larini shu sababli bloklaydi).
+ */
+export async function runYtDlpWithRetry(bin, args, deps = {}) {
+  const runner = deps.run || runProcess;
+  const opts = { timeoutMs: deps.timeoutMs, maxBuffer: deps.maxBuffer || 64 * 1024 * 1024 };
+  const attempts = [{ args }, ...YTDLP_IMPERSONATE_FALLBACKS.map((target) => ({
+    args: ['--impersonate', target, ...args],
+    waitMs: deps.retryDelayMs ?? 800,
+  }))];
+  let lastErr = null;
+  for (let i = 0; i < attempts.length; i += 1) {
+    const attempt = attempts[i];
+    if (i > 0) {
+      if (!isRetryableYtDlpError(lastErr)) break;
+      const waitMs = Number(attempt.waitMs) || 0;
+      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+    try {
+      return await runner(bin, attempt.args, opts);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('yt-dlp ishlamadi');
+}
+
 export async function fetchMediaInfo(url, deps = {}) {
   const bin = deps.ytdlpPath || (await resolveYtDlpBinary(deps));
   const run = deps.run || runProcess;
-  const { stdout } = await run(
+  const { stdout } = await runYtDlpWithRetry(
     bin,
     ['--no-warnings', '--no-playlist', '--skip-download', '--dump-single-json', url],
-    { timeoutMs: deps.timeoutMs || DEFAULT_YTDLP_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 },
+    { run, timeoutMs: deps.timeoutMs || DEFAULT_YTDLP_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024, retryDelayMs: deps.retryDelayMs },
   );
   return parseMediaInfo(stdout.toString('utf8'), url);
 }
@@ -396,8 +434,10 @@ export async function downloadAudioSource(info, deps = {}) {
   const url = info?.webpageUrl || info?.url;
   if (!url) throw new Error('Video havolasi yo‘q');
   const outTemplate = path.join(outDir, 'audio.%(ext)s');
-  await run(bin, buildAudioDownloadArgs({ url, outTemplate }), {
+  await runYtDlpWithRetry(bin, buildAudioDownloadArgs({ url, outTemplate }), {
+    run,
     timeoutMs: deps.timeoutMs || DEFAULT_AUDIO_TIMEOUT_MS,
+    retryDelayMs: deps.retryDelayMs,
   });
   const file = findDownloadedFile(outDir, 'audio.');
   if (!file) throw new Error('Audio fayl yuklanmadi');
@@ -417,10 +457,10 @@ export async function downloadVideoSource(info, choice, deps = {}) {
   const needsAudio = Boolean(choice.needsAudio);
   const selector = needsAudio ? `${choice.formatId}+bestaudio/best` : choice.formatId;
   const outTemplate = path.join(outDir, 'video-src.%(ext)s');
-  await run(
+  await runYtDlpWithRetry(
     bin,
     buildVideoDownloadArgs({ url, selector, outTemplate, ffmpegDir, merge: needsAudio }),
-    { timeoutMs: deps.timeoutMs || DEFAULT_VIDEO_TIMEOUT_MS },
+    { run, timeoutMs: deps.timeoutMs || DEFAULT_VIDEO_TIMEOUT_MS, retryDelayMs: deps.retryDelayMs },
   );
   const file = findDownloadedFile(outDir, 'video-src.');
   if (!file) throw new Error('Video fayl yuklanmadi');

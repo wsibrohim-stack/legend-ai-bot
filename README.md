@@ -210,6 +210,8 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
 - **yt-dlp** npm'ga bog'liq emas: `YTDLP_PATH` berilmasa, bot ishga tushganda GitHub'dan
   mos binary'ni (`yt-dlp_linux` / `yt-dlp_macos` / `yt-dlp.exe`) fonda yuklab, keshga
   saqlaydi (`YTDLP_CACHE_DIR`, standart `os.tmpdir()/legend-bin`). `ffmpeg-static` ishlatiladi.
+- Instagram ba'zi server IP'lariga `429/403` bersa, bot yt-dlp'ni brauzer TLS
+  impersonatsiyasi (`chrome`, `chrome-136`) bilan avtomatik qayta urinadi.
 
 ## 🗂 Shaxsiy ma'lumotlar
 
