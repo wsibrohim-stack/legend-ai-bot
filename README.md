@@ -21,6 +21,23 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 «yozuvlar», «hisobot», «parollar», «ma'lumotlarim», «tug'ilgan kunlar», «muddatlar»,
 «valyuta kursi», «yordam»).
 
+## 💬 Odamdek muloqot va avtomatik xotira
+
+- AI javoblari endi «🤔 O'ylayapman...» va «🤖 AI javobi:» sarlavhalarisiz keladi: avval
+  «yozmoqda...» indikatori ko'rinadi, javob 2–3 ta qisqa xabarga bo'linib, birinchisi
+  savolingizga reply qilib yuboriladi. Pastki menyu tugmalari avvalgidek qoladi.
+- AI uslubi samimiy va tirik odamdek: qisqa tabiiy jumlalar, sizning uslubingizga (sen/siz,
+  qisqa/uzun) moslashadi, ortiqcha ro'yxat va qolip javoblardan qochadi.
+- **Avtomatik xotira:** suhbatda siz haqingizdagi barqaror faktlar (ism, shahar, kasb,
+  o'qish, oila, qiziqishlar, odatlar, rejalar) AI orqali ajratib olinadi va shifrlangan
+  «Ma'lumotlarim» bazasiga o'zingiz qo'shgan ma'lumotlar qatorida saqlanadi. Har suhbatda
+  eng ko'pi 5 ta yangi fakt, jami 60 tagacha. Parol, PIN, bank kartasi, token, API kalit
+  va uzoq raqamli ID'lar **hech qachon** xotiraga yozilmaydi.
+- Xotiradagi ma'lumotlarni AI keyingi suhbatlarda tabiiy qo'llaydi. Ko'rish:
+  `/malumot` yoki «🗂 Ma'lumotlarim»; o'chirish: `/malumot_ochir N`; qo'lda qo'shish:
+  `/malumot Nomi: qiymat`. AI xotirani faqat ishonchli API kaliti (`OPENAI_API_KEY` yoki
+  `QWEN_API_KEY`) bo'lganda ko'radi va yangilaydi; zaxira AI xizmatiga yuborilmaydi.
+
 ## 📋 Vazifalar (inline tugmalar)
 
 - «📋 Vazifalar» bosilganda: **➕ Vazifa qo'shish** va **📋 Vazifalar ro'yxati (N ta)**.
@@ -37,7 +54,8 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - Botga ovozli xabar (yoki audio fayl) yuborsangiz, u avval matnga aylantiriladi va chatda
   «🎙 Eshitdim: ...» ko'rinishida ko'rsatiladi. Nutqni tanish xatolari bo'lsa, AI matnni
   tuzatib «✅ Tushundim: ...» deb ko'rsatadi va niyatni aniqlaydi.
-- Oddiy savol bo'lsa — tuzatilgan matn asosida AI javob beradi. Tipik buyruqlar esa
+- Oddiy savol bo'lsa — tuzatilgan matn asosida AI javob beradi va **ovozli xabar bilan
+  javob qaytaradi** (o'zbekcha TTS, standart ovoz `uz-UZ-MadinaNeural`). Tipik buyruqlar esa
   to'g'ridan-to'g'ri bajariladi:
   - «Bugungi ob-havo qanday?», «ob-havoni aytib bering», «ertaga havo qanday?» → jonli
     ob-havo ma'lumoti yuboriladi;
@@ -64,6 +82,12 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   va kalit qo'shish kerakligini aytadi.
 - STT xatolarini tuzatish va niyatni aniqlash uchun chat AI modeli ishlatiladi
   (`VOICE_INTENT_MODEL`, Groq'da standart `qwen/qwen3.8-27b`).
+- **Ovozli javob (TTS):** `msedge-tts` (Microsoft Edge TTS) orqali matn o'zbekcha nutqqa
+  aylantiriladi, `ffmpeg-static` bilan OGG/Opus ga o'girilib, Telegram ovozli xabari
+  sifatida yuboriladi. `TTS_VOICE` bilan ovoz tanlanadi (masalan `uz-UZ-SardorNeural`),
+  `TTS_ENABLED=0` bilan o'chiriladi. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
+  qoladi; TTS xato bersa, bot avtomatik matnga qaytadi. Parol/seyf/admin rejimlarida
+  ovozli kiritish va ovozli javob ishlamaydi.
 - Ovozli xabar hajmi 20 MB gacha (Telegram bot API chegarasi).
 
 ## 🔐 Parollar seyfi
@@ -165,6 +189,9 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
 - `/malumot Nomi: qiymat` — yangi ma'lumot qo'shish (xabar chatdan o'chiriladi).
 - `/malumot` (yoki «🗂 Ma'lumotlarim» tugmasi) — ro'yxatni ko'rish.
 - `/malumot_ochir N` — ro'yxatdagi N-raqamli ma'lumotni o'chirish.
+- Suhbatdagi siz haqingizdagi barqaror faktlar **avtomatik** ajratib olinib shu bazaga
+  qo'shiladi (parol, karta, PIN, token kabi maxfiy ma'lumotlar bundan mustasno) — batafsil:
+  «💬 Odamdek muloqot va avtomatik xotira» bo'limi.
 - AI shaxsiy ma'lumotlarni faqat ishonchli API kaliti (`OPENAI_API_KEY` yoki `QWEN_API_KEY`) sozlangan
   bo'lsa ko'radi; zaxira AI xizmatiga (pollinations.ai) shaxsiy ma'lumotlar hech qachon yuborilmaydi.
 

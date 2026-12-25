@@ -26,6 +26,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { recognizeBytes } from 'shazamio-core';
 import { OggOpusDecoder } from 'ogg-opus-decoder';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
+import ffmpegStaticPath from 'ffmpeg-static';
+import { spawn } from 'node:child_process';
 import * as weather from './weather.js';
 import * as sst from './sst-schedule.js';
 
@@ -145,6 +148,14 @@ const OPENAI_MAX_TOKENS = Math.max(
   Number(process.env.OPENAI_MAX_TOKENS || 600) || 600,
 );
 const MAX_VOICE_BYTES = 20 * 1024 * 1024;
+
+// Ovozli javob (TTS): ovozli xabarga ovoz bilan javob beramiz (Microsoft Edge TTS).
+const TTS_ENABLED = !['0', 'false', 'off'].includes(
+  String(process.env.TTS_ENABLED ?? '1').trim().toLowerCase(),
+);
+const TTS_VOICE = (process.env.TTS_VOICE || 'uz-UZ-MadinaNeural').trim();
+const TTS_MAX_CHARS = 900;
+const TTS_TEXT_FALLBACK_THRESHOLD = 1100;
 
 // Shaxsiy Telegram userbot (MTProto / teleproto): ikkala hisob yozishmalarini
 // kunlik hisobot va ertalabki xabarga qo'shish uchun. Sessiyalar faqat env'da
@@ -267,9 +278,15 @@ const SLEEP_LABEL = fmtHm(SLEEP_HM);
 const WAKE_LABEL = fmtHm(WAKE_HM);
 
 const SYSTEM_PROMPT =
-  "Siz LEGEND AI — Telegram orqali ishlaydigan aqlli yordamchisiz. " +
+  "Siz LEGEND AI — Telegram orqali muloqot qiladigan aqlli yordamchisiz. " +
   "Foydalanuvchiga asosan o'zbek tilida, qisqa, aniq va do'stona javob bering. " +
   "Agar foydalanuvchi boshqa tilda yozsa, o'sha tilda javob bering. " +
+  "Suhbatda tirik, iliq va samimiy odamdek muloqot qiling: qisqa, tabiiy jumlalar yozing; " +
+  "foydalanuvchi qanday yozsa (sen yoki siz, qisqa yoki uzun) shunga moslashing; " +
+  "keraksiz ro'yxat, sarlavha, emoji va «Albatta!», «Yordam berishdan mamnunman» kabi " +
+  "qolip javoblardan qoching. " +
+  "Foydalanuvchi haqida eslab qolingan ma'lumotlarni faqat o'rinli bo'lsa, tabiiy qo'llang " +
+  "(ularni ro'yxat qilib sanamang). " +
   "Matematik hisob-kitoblarni aniq bajaring va keraksiz uzun izohlardan qoching. " +
   "Sonlar, vaqt, sana va miqdorlarni har doim raqam bilan yozing (masalan: 2 ta, soat 14:30, " +
   "2026-yil 24-dekabr); «ikki», «to'qqizda», «o'n to'rt o'ttiz» kabi so'z bilan yozishdan qoching.";
@@ -388,6 +405,279 @@ export function deletePersonal(chatId, number) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Avtomatik xotira: suhbatdagi siz haqingizdagi barqaror faktlarni eslab qolish
+// ---------------------------------------------------------------------------
+export const MEMORY_MAX_FACTS = 60;
+export const MEMORY_MAX_NEW_PER_TURN = 5;
+
+const MEMORY_SENSITIVE_RE =
+  /(?:parol|password|passcode|passphrase|token|api[\s_-]?key|secret|maxfiy|cvv|cvc|bank\s*karta|karta\s*raqam|hisob\s*raqam|\bpin\b|maxfiy\s*so'z|\b(?:sk|pk|ghp|gho|xox[bp]|AIza)[-_A-Za-z0-9]{10,})/iu;
+
+export function isSensitiveMemoryText(text) {
+  const value = String(text ?? '').trim();
+  if (!value) return false;
+  if (MEMORY_SENSITIVE_RE.test(value)) return true;
+  // 12 va undan ortiq raqam (karta raqami, uzun ID, telefon raqami) — saqlamaymiz.
+  if (/\d(?:[\d\s-]{10,})\d/.test(value)) return true;
+  return false;
+}
+
+function memoryKey(name) {
+  return String(name ?? '')
+    .toLowerCase()
+    .replace(/[’'`]/g, '')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function looksLikePersonalInfo(text) {
+  const raw = String(text ?? '').trim();
+  if (raw.length < 4) return false;
+  if (isSensitiveMemoryText(raw)) return false;
+  const t = raw.replace(/[’`´]/g, "'");
+  return /\b(men|mening|meni|menga|mendan|o'zim|ismim|yoshim|kasbim|shahrim|tug'ilgan|yashayman|ishlayman|o'qiyman|talabaman|oilam|otam|onam|akam|ukam|opam|singlim|rafiqam|rafiqim|do'stim|sevaman|yoqtiraman|yaxshi\s*ko'raman|yomon\s*ko'raman|xohlayman|rejam|maqsadim|odatim|allergiyam|kasalman|sog'ligim|parhez|yoshda|manzilim|telefonim|emailim|ishim|mutaxassisligim|o'qishim|universitet|institut|maktab|kurs|guruhim|turar\s*joyim)\b/iu.test(
+    t,
+  );
+}
+
+export function sanitizeMemoryFact(name, value) {
+  let n = String(name ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40)
+    .trim();
+  let v = String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 240)
+    .trim();
+  if (!n || !v) return null;
+  if (isSensitiveMemoryText(`${n} ${v}`)) return null;
+  if (/<[a-z/!][^>]*>/i.test(`${n} ${v}`)) return null;
+  n = n.replace(/^[\s•*-]+/, '').replace(/[:;,-]+$/, '').trim();
+  if (!n || !v) return null;
+  return { name: n, value: v };
+}
+
+function normalizeMemoryFactList(parsed) {
+  let items = [];
+  if (Array.isArray(parsed)) items = parsed;
+  else if (parsed && typeof parsed === 'object') {
+    if (Array.isArray(parsed.facts)) items = parsed.facts;
+    else if (Array.isArray(parsed.memories)) items = parsed.memories;
+    else if (Array.isArray(parsed.data)) items = parsed.data;
+  }
+  const facts = [];
+  const seen = new Set();
+  for (const item of items) {
+    let fact = null;
+    if (typeof item === 'string') {
+      const idx = item.indexOf(':');
+      if (idx > 0) fact = sanitizeMemoryFact(item.slice(0, idx), item.slice(idx + 1));
+    } else if (item && typeof item === 'object') {
+      fact = sanitizeMemoryFact(
+        item.name ?? item.key ?? item.title ?? item.label,
+        item.value ?? item.val ?? item.text ?? item.content,
+      );
+    }
+    if (!fact) continue;
+    const key = memoryKey(fact.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    facts.push(fact);
+    if (facts.length >= MEMORY_MAX_NEW_PER_TURN) break;
+  }
+  return facts;
+}
+
+export function parseMemoryExtractionResponse(raw) {
+  if (raw == null) return [];
+  if (typeof raw === 'object') return normalizeMemoryFactList(raw);
+  let text = String(raw).trim();
+  if (!text) return [];
+  text = text.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  const candidates = [text];
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) candidates.push(text.slice(firstBrace, lastBrace + 1));
+  const firstBracket = text.indexOf('[');
+  const lastBracket = text.lastIndexOf(']');
+  if (firstBracket >= 0 && lastBracket > firstBracket) candidates.push(text.slice(firstBracket, lastBracket + 1));
+  for (const candidate of candidates) {
+    try {
+      return normalizeMemoryFactList(JSON.parse(candidate));
+    } catch {
+      // keyingi variantni sinaymiz
+    }
+  }
+  // JSON bo'lmasa: har bir qatordagi «Nom: qiymat» ko'rinishini olamiz.
+  const facts = [];
+  const seen = new Set();
+  for (const line of text.split(/\r?\n/)) {
+    const clean = line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/u, '').trim();
+    const idx = clean.indexOf(':');
+    if (idx <= 0) continue;
+    const fact = sanitizeMemoryFact(clean.slice(0, idx), clean.slice(idx + 1));
+    if (!fact) continue;
+    const key = memoryKey(fact.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    facts.push(fact);
+    if (facts.length >= MEMORY_MAX_NEW_PER_TURN) break;
+  }
+  return facts;
+}
+
+export function buildMemoryExtractionMessages(userText, aiReply, existing = []) {
+  const existingRows = Array.isArray(existing) ? existing : [];
+  const existingText = existingRows
+    .slice(0, 30)
+    .map((r) => `${String(r.name ?? '').slice(0, 40)}: ${String(r.value ?? '').slice(0, 120)}`)
+    .join('; ');
+  const system = [
+    "Sen foydalanuvchi haqidagi uzoq muddatli xotirani yurituvchi yordamchisan.",
+    "Faqat foydalanuvchining o'zi haqidagi barqaror va kelajakda foydali faktlarni ajratib ol: ismi, yoshi yoki tug'ilgan kuni, shahri, kasbi yoki o'qishi, oilasi, yaqinlari, qiziqishlari, odatlari, rejalari, muhim sanalari.",
+    "Faktlar faqat foydalanuvchi xabaridan olinadi; bot javobidagi taxminlarni yozma. Vaqtinchalik holat, kayfiyat yoki oddiy savolni yozma.",
+    "Parol, PIN, bank kartasi, token, API kalit, pasport raqami kabi maxfiy ma'lumotlarni umuman yozma.",
+    'Javobni faqat qat\'iy JSON ko\'rinishida qaytar: {"facts":[{"name":"qisqa nom (2-3 so\'z)","value":"qisqa qiymat"}]}.',
+    'Mos fakt bo\'lmasa: {"facts":[]}. Eng ko\'pi 5 ta fakt, o\'zbek tilida.',
+    existingText ? `Mavjud xotira (kerak bo'lsa yangila): ${existingText}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return [
+    { role: 'system', content: system },
+    {
+      role: 'user',
+      content: `Foydalanuvchi xabari: ${String(userText ?? '').slice(0, 1500)}\nBot javobi: ${String(aiReply ?? '').slice(0, 800)}`,
+    },
+  ];
+}
+
+async function callTrustedAI(messages) {
+  if (OPENAI_API_KEY) {
+    const gpt = await callOpenAI(messages);
+    if (gpt) return gpt;
+  }
+  if (QWEN_API_KEY) {
+    const qwen = await callQwen(messages);
+    if (qwen) return qwen;
+  }
+  return null;
+}
+
+export async function extractMemoryFacts(userText, aiReply, existing = [], deps = {}) {
+  const call = deps.call || callTrustedAI;
+  const raw = await call(buildMemoryExtractionMessages(userText, aiReply, existing));
+  return parseMemoryExtractionResponse(raw);
+}
+
+export function mergeMemoryFacts(existing, incoming, maxFacts = MEMORY_MAX_FACTS) {
+  const rows = Array.isArray(existing) ? existing : [];
+  const byKey = new Map();
+  let total = 0;
+  for (const row of rows) {
+    const name = String(row?.name ?? '').trim();
+    const value = String(row?.value ?? '').trim();
+    if (!name) continue;
+    total += 1;
+    const key = memoryKey(name);
+    if (key) byKey.set(key, { name, value });
+  }
+  const changes = [];
+  const seenTurn = new Set();
+  const list = Array.isArray(incoming) ? incoming.slice(0, MEMORY_MAX_NEW_PER_TURN) : [];
+  for (const raw of list) {
+    const fact = sanitizeMemoryFact(raw?.name, raw?.value);
+    if (!fact) continue;
+    const key = memoryKey(fact.name);
+    if (!key || seenTurn.has(key)) continue;
+    seenTurn.add(key);
+    const found = byKey.get(key);
+    if (found) {
+      if (memoryKey(found.value) !== memoryKey(fact.value)) {
+        changes.push({ name: found.name, value: fact.value, mode: 'update' });
+        found.value = fact.value;
+      }
+    } else {
+      if (total >= maxFacts) continue;
+      total += 1;
+      byKey.set(key, { name: fact.name, value: fact.value });
+      changes.push({ name: fact.name, value: fact.value, mode: 'add' });
+    }
+  }
+  return { changes, total };
+}
+
+export async function autoRememberFromConversation(chatId, userText, aiReply, deps = {}) {
+  const result = { added: 0, updated: 0, failed: 0, skipped: false, facts: [] };
+  if (isSensitiveMemoryText(userText)) {
+    result.skipped = true;
+    result.reason = 'sensitive';
+    return result;
+  }
+  if (!deps.force && !looksLikePersonalInfo(userText)) {
+    result.skipped = true;
+    result.reason = 'not_personal';
+    return result;
+  }
+  const list = deps.listPersonal || listPersonal;
+  const set = deps.setPersonal || setPersonal;
+  let existing = [];
+  if (Array.isArray(deps.existing)) existing = deps.existing;
+  else {
+    try {
+      existing = list(chatId) || [];
+    } catch {
+      existing = [];
+    }
+  }
+  let facts = [];
+  try {
+    if (Array.isArray(deps.facts)) facts = deps.facts;
+    else {
+      const extract = deps.extract || ((t, r, ex) => extractMemoryFacts(t, r, ex, deps));
+      facts = await extract(userText, aiReply, existing);
+    }
+  } catch (err) {
+    console.error("Xotiradan fakt ajratish xatosi:", err.message);
+    result.error = true;
+    return result;
+  }
+  if (!Array.isArray(facts) || !facts.length) {
+    result.skipped = true;
+    return result;
+  }
+  const merged = mergeMemoryFacts(existing, facts, deps.maxFacts ?? MEMORY_MAX_FACTS);
+  for (const change of merged.changes) {
+    let ok = false;
+    try {
+      ok = Boolean(set(chatId, change.name, change.value));
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      result.failed += 1;
+      continue;
+    }
+    result.facts.push({ name: change.name, value: change.value, mode: change.mode });
+    if (change.mode === 'add') result.added += 1;
+    else result.updated += 1;
+  }
+  if (!result.facts.length) result.skipped = true;
+  return result;
+}
+
+let autoMemoryQueue = Promise.resolve();
+function queueAutoMemory(chatId, userText, aiReply) {
+  autoMemoryQueue = autoMemoryQueue
+    .then(() => autoRememberFromConversation(chatId, userText, aiReply))
+    .catch((err) => console.error('Xotirani avtomatik yangilash xatosi:', err.message));
+  return autoMemoryQueue;
+}
+
 function personalText(chatId) {
   const rows = listPersonal(chatId);
   const body = rows.length
@@ -398,6 +688,7 @@ function personalText(chatId) {
     '',
     body,
     '',
+    "🧠 Suhbatda siz haqingizdagi muhim narsalarni avtomatik eslab qolaman.",
     "➕ <code>/malumot Telefon: 90 123 45 67</code>",
     "🗑 <code>/malumot_ochir 1</code>",
   ].join('\n');
@@ -2437,6 +2728,20 @@ export function assistantContextLines(chatId) {
       lines.push(`- ${String(n.text || '').replace(/\n/g, ' ').slice(0, 200)}`);
     }
   }
+  let personalRows = [];
+  try {
+    personalRows = listPersonal(chatId);
+  } catch {
+    personalRows = [];
+  }
+  if (personalRows.length) {
+    lines.push("Foydalanuvchi haqida eslab qolingan ma'lumotlar (o'rinli bo'lsa tabiiy ishlating):");
+    for (const row of personalRows.slice(0, 40)) {
+      lines.push(
+        `- ${String(row.name || '').replace(/\n/g, ' ').slice(0, 50)}: ${String(row.value ?? "ochib bo'lmadi").replace(/\n/g, ' ').slice(0, 200)}`,
+      );
+    }
+  }
   return lines;
 }
 
@@ -2514,8 +2819,308 @@ async function getAIResponse(chatId, text) {
   return formattedReply;
 }
 
-async function sendAIAnswer(chatId, text) {
-  await sendMessage(chatId, "🤔 O'ylayapman...");
+function humanPause(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+}
+
+/** AI javobini odamdek 2-3 qisqa xabarga bo'lish uchun (har biri maxLen dan oshmaydi). */
+export function splitHumanReply(reply, maxLen = 650) {
+  const text = String(reply ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+  if (!text) return [];
+  const limit = Math.max(80, Number(maxLen) || 650);
+  if (text.length <= limit) return [text];
+  const out = [];
+  const pushLong = (part) => {
+    let rest = part.trim();
+    while (rest.length > limit) {
+      let cut = rest.lastIndexOf('\n', limit);
+      if (cut < limit * 0.4) {
+        cut = Math.max(
+          rest.lastIndexOf('. ', limit),
+          rest.lastIndexOf('! ', limit),
+          rest.lastIndexOf('? ', limit),
+          rest.lastIndexOf('… ', limit),
+        );
+      }
+      if (cut < limit * 0.4) cut = rest.lastIndexOf(' ', limit);
+      if (cut < limit * 0.4) cut = limit;
+      else if (['.', '!', '?', '…'].includes(rest[cut])) cut += 1;
+      const piece = rest.slice(0, cut).trim();
+      if (piece) out.push(piece);
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) out.push(rest);
+  };
+  const paras = text
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let buf = '';
+  for (const para of paras) {
+    if (para.length > limit) {
+      if (buf) {
+        out.push(buf.trim());
+        buf = '';
+      }
+      pushLong(para);
+      continue;
+    }
+    const candidate = buf ? `${buf}\n\n${para}` : para;
+    if (candidate.length <= limit) buf = candidate;
+    else {
+      if (buf) out.push(buf.trim());
+      buf = para;
+    }
+  }
+  if (buf) out.push(buf.trim());
+  return out.length ? out : [text.slice(0, limit)];
+}
+
+/**
+ * AI javobini tabiiy tarzda yuboradi: «yozmoqda...» indikatori, bir nechta qisqa
+ * xabar, birinchisiga reply. «AI javobi:» sarlavhasi va ortiqcha menyu qo'yilmaydi.
+ */
+export async function sendHumanReply(chatId, reply, opts = {}) {
+  const chunks = opts.chunks || splitHumanReply(reply, opts.maxLen || 650);
+  if (!chunks.length) return [];
+  const send = opts.send || ((cid, text, options) => sendMessage(cid, text, options));
+  const action =
+    opts.action === undefined
+      ? async (cid) => {
+          if (bot) await bot.sendChatAction(cid, 'typing').catch(() => {});
+        }
+      : opts.action;
+  const delay = opts.delay === undefined ? 650 : Math.max(0, Number(opts.delay) || 0);
+  const replyTo = opts.replyTo || null;
+  const sent = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    if (i > 0 && delay > 0) await humanPause(delay);
+    if (typeof action === 'function') {
+      try {
+        await action(chatId, i, chunks.length);
+      } catch {
+        // indikator xatosi xabarni to'xtatmaydi
+      }
+    }
+    const options = {};
+    if (i === 0 && replyTo) {
+      options.reply_to_message_id = replyTo;
+      options.allow_sending_without_reply = true;
+    }
+    const result = await send(chatId, escapeHtml(chunks[i]), options);
+    sent.push(result);
+  }
+  return sent;
+}
+
+// ---------------------------------------------------------------------------
+// Ovozli javob (TTS): matnni o'zbekcha ovozli xabarga aylantirish
+// ---------------------------------------------------------------------------
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export function cleanTextForSpeech(text, maxChars = TTS_MAX_CHARS) {
+  let value = String(text ?? '');
+  value = value.replace(/<[^>]+>/g, ' ');
+  value = value.replace(/&(amp|lt|gt|quot|#39|apos);/gi, (m, name) => {
+    const map = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'" };
+    return map[String(name).toLowerCase()] ?? ' ';
+  });
+  value = value.replace(/https?:\/\/\S+/gi, ' ');
+  value = value.replace(/[*_`#>~|]+/g, ' ');
+  value = value.replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, ' ');
+  value = value.replace(/\s+/g, ' ').trim();
+  if (!value) return '';
+  const limit = Math.max(40, Number(maxChars) || TTS_MAX_CHARS);
+  if (value.length > limit) {
+    const head = value.slice(0, limit);
+    let cut = Math.max(
+      head.lastIndexOf('. '),
+      head.lastIndexOf('! '),
+      head.lastIndexOf('? '),
+      head.lastIndexOf('… '),
+    );
+    if (cut >= limit * 0.5) cut += 1;
+    else {
+      cut = head.lastIndexOf(' ');
+      if (cut < limit * 0.5) cut = limit;
+    }
+    value = value.slice(0, cut).trim();
+  }
+  return value;
+}
+
+/** Microsoft Edge TTS orqali o'zbekcha nutqni WebM/Opus ko'rinishida sintez qiladi. */
+export async function synthesizeSpeechWebm(text, deps = {}) {
+  const voice = deps.voice || TTS_VOICE;
+  const clean = cleanTextForSpeech(text, deps.maxChars || TTS_MAX_CHARS);
+  if (!clean) throw new Error("Ovoz uchun matn bo'sh");
+  const tts =
+    (deps.createTts && deps.createTts()) ||
+    new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 60000 });
+  try {
+    const setMetadata =
+      deps.setMetadata ||
+      ((instance, voiceName) =>
+        instance.setMetadata(voiceName, OUTPUT_FORMAT.WEBM_24KHZ_16BIT_MONO_OPUS));
+    await setMetadata(tts, voice);
+    const { audioStream } = tts.toStream(escapeXml(clean));
+    const chunks = [];
+    for await (const chunk of audioStream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const out = Buffer.concat(chunks);
+    if (!out.length) throw new Error("Bo'sh audio");
+    return out;
+  } finally {
+    try {
+      tts.close?.();
+    } catch {
+      // ulanish allaqachon yopilgan bo'lishi mumkin
+    }
+  }
+}
+
+/** WebM/Opus audio konteynerini Telegram ovozli xabari uchun OGG/Opus ga o'giradi (qayta kodlamasdan). */
+export function remuxWebmOpusToOgg(buffer, deps = {}) {
+  const input = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  if (!input.length) return Promise.reject(new Error("Bo'sh audio"));
+  const bin = deps.ffmpegPath || ffmpegStaticPath;
+  if (!bin) return Promise.reject(new Error('ffmpeg topilmadi'));
+  const spawnImpl = deps.spawn || spawn;
+  return new Promise((resolve, reject) => {
+    let ff;
+    try {
+      ff = spawnImpl(
+        bin,
+        ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-c:a', 'copy', '-f', 'ogg', 'pipe:1'],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const out = [];
+    const err = [];
+    let settled = false;
+    let timer = null;
+    const done = (fn, arg) => {
+      if (timer) clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      fn(arg);
+    };
+    timer = setTimeout(() => {
+      try {
+        ff.kill?.();
+      } catch {
+        // e'tiborsiz
+      }
+      done(reject, new Error('ffmpeg vaqti tugadi'));
+    }, Math.max(2000, Number(deps.timeoutMs) || 20000));
+    ff.on('error', (errObj) => done(reject, errObj));
+    ff.stdout?.on('data', (d) => out.push(Buffer.from(d)));
+    ff.stderr?.on('data', (d) => err.push(Buffer.from(d)));
+    ff.on('close', (code) => {
+      if (code === 0) {
+        const ogg = Buffer.concat(out);
+        if (ogg.length < 64 || ogg.subarray(0, 4).toString('latin1') !== 'OggS') {
+          done(reject, new Error("OGG formati noto'g'ri"));
+        } else done(resolve, ogg);
+      } else {
+        done(
+          reject,
+          new Error(`ffmpeg xatosi (${code}): ${Buffer.concat(err).toString('utf8').slice(0, 200)}`),
+        );
+      }
+    });
+    try {
+      ff.stdin?.on('error', () => {});
+      ff.stdin?.end(input);
+    } catch (err) {
+      done(reject, err);
+    }
+  });
+}
+
+const ttsCache = new Map();
+const TTS_CACHE_MAX = 30;
+
+export function clearTtsCache() {
+  ttsCache.clear();
+}
+
+export async function synthesizeVoiceOgg(text, deps = {}) {
+  const speech = cleanTextForSpeech(text, deps.maxChars || TTS_MAX_CHARS);
+  if (!speech) throw new Error("Ovoz uchun matn bo'sh");
+  const voice = deps.voice || TTS_VOICE;
+  const cacheKey = `${voice}|${speech}`;
+  if (!deps.noCache && ttsCache.has(cacheKey)) return ttsCache.get(cacheKey);
+  const webm = await (deps.synthesize || synthesizeSpeechWebm)(speech, {
+    voice,
+    maxChars: deps.maxChars || TTS_MAX_CHARS,
+  });
+  const ogg = await (deps.remux || remuxWebmOpusToOgg)(webm);
+  if (
+    !Buffer.isBuffer(ogg) ||
+    ogg.length < 64 ||
+    ogg.subarray(0, 4).toString('latin1') !== 'OggS'
+  ) {
+    throw new Error("Ovoz formati noto'g'ri");
+  }
+  if (!deps.noCache) {
+    if (ttsCache.size >= TTS_CACHE_MAX) ttsCache.delete(ttsCache.keys().next().value);
+    ttsCache.set(cacheKey, ogg);
+  }
+  return ogg;
+}
+
+export async function sendVoiceReply(chatId, replyText, opts = {}) {
+  const enabled = opts.enabled !== undefined ? Boolean(opts.enabled) : TTS_ENABLED;
+  if (!enabled) return false;
+  const speech = cleanTextForSpeech(replyText, opts.maxChars || TTS_MAX_CHARS);
+  if (!speech) return false;
+  const fullLength = cleanTextForSpeech(replyText, 6000).length;
+  const threshold = opts.textFallbackThreshold ?? TTS_TEXT_FALLBACK_THRESHOLD;
+  if (fullLength > threshold && !opts.allowLong) return false;
+  let ogg;
+  try {
+    ogg = await (opts.synthesize || synthesizeVoiceOgg)(replyText, opts);
+  } catch (err) {
+    console.error('TTS sintez xatosi:', err.message);
+    return false;
+  }
+  const sendVoice =
+    opts.sendVoice ||
+    (async (cid, buf, options) => {
+      if (!bot) throw new Error("Bot yo'q");
+      return bot.sendVoice(cid, buf, options, { filename: 'voice.ogg', contentType: 'audio/ogg' });
+    });
+  try {
+    const options = {};
+    if (opts.replyTo) {
+      options.reply_to_message_id = opts.replyTo;
+      options.allow_sending_without_reply = true;
+    }
+    const result = await sendVoice(chatId, ogg, options);
+    return Boolean(result);
+  } catch (err) {
+    console.error('Ovozli javob yuborish xatosi:', err.message);
+    return false;
+  }
+}
+
+async function sendAIAnswer(chatId, text, opts = {}) {
+  const { fromVoice = false, replyTo = null } = opts || {};
+  if (bot) await bot.sendChatAction(chatId, 'typing').catch(() => {});
   const reply = await getAIResponse(chatId, text);
   if (!reply) {
     const hint =
@@ -2529,7 +3134,15 @@ async function sendAIAnswer(chatId, text) {
     return;
   }
   recordChatMessage(chatId, 'assistant', reply);
-  await sendMessage(chatId, `🤖 <b>AI javobi:</b>\n\n${escapeHtml(truncate(reply))}`, mainKeyboard());
+  let voiceSent = false;
+  if (fromVoice) {
+    if (bot) await bot.sendChatAction(chatId, 'record_voice').catch(() => {});
+    voiceSent = await sendVoiceReply(chatId, reply, { replyTo });
+  }
+  if (!voiceSent) {
+    await sendHumanReply(chatId, reply, { replyTo });
+  }
+  queueAutoMemory(chatId, text, reply);
 }
 
 // ---------------------------------------------------------------------------
@@ -6897,7 +7510,7 @@ export function buildHelpText() {
     '',
     '🎤 <b>OVOZLI XABAR</b>',
     "• Ovozli xabar matnga aylanadi va xuddi matndek bajariladi: «vazifa qo'sh: ertaga doktorga borish» · «eslatib qo'y, soat 14:30 da dori ichish»",
-    "• Boshqa savollarni ovozda aytsangiz ham AI javob beradi",
+    "• Ovozda savol bersangiz, AI ovozli xabar bilan javob ham qaytaradi",
     "• 🎵 Ovozli xabar yoki audio parcha yuboring — qo'shiq nomi va artisti topiladi (yoki «qo'shiqni top» deb yozing)",
     '',
     "🎂 <b>TUG'ILGAN KUNLAR</b>",
@@ -6929,7 +7542,7 @@ export function buildHelpText() {
     '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
     "• Media yuborish: «Saqlangan xabarlardan PUBG rasmlarini topib 2-chi akkauntimga yubor» (matn/ovoz) — faqat o'z akkauntlaringiz o'rtasida, avval ro'yxat va «✅ Yuborish» bilan tasdiqlaysiz, 10 daqiqa amal qiladi, bir buyruqda 30 tagacha",
     '',
-    "<blockquote>💡 Maslahat: shunchaki savolingizni yozing — AI darhol javob beradi.</blockquote>",
+    "<blockquote>💡 Maslahat: shunchaki yozing — AI odamdek suhbatlashadi va siz haqingizdagi muhim narsalarni avtomatik eslab qoladi. Xotira: /malumotlarim</blockquote>",
   ].join('\n');
 }
 
@@ -7559,7 +8172,7 @@ Bu botga kirish uchun parol kerak.
       if (user.waitingForAI) {
         user.waitingForAI = false;
         recordChatMessage(chatId, 'user', text);
-        await sendAIAnswer(chatId, text);
+        await sendAIAnswer(chatId, text, { fromVoice, replyTo: msg.message_id });
         return;
       }
 
@@ -7871,8 +8484,8 @@ Yangi o'yin uchun /game yuboring.
         }
       }
 
-      // Oddiy xabar — to'g'ridan-to'g'ri AI ga
-      await sendAIAnswer(chatId, text);
+      // Oddiy xabar - to'g'ridan-to'g'ri AI ga
+      await sendAIAnswer(chatId, text, { fromVoice, replyTo: msg.message_id });
     } catch (err) {
       console.error('Xabar qayta ishlash xatosi:', redactSecrets(err));
     }
@@ -8378,7 +8991,7 @@ Yangi o'yin uchun /game yuboring.
 
     if (question) {
       user.waitingForAI = false;
-      await sendAIAnswer(chatId, question);
+      await sendAIAnswer(chatId, question, { replyTo: msg.message_id });
     } else {
       user.waitingForAI = true;
       await sendMessage(
