@@ -8,8 +8,10 @@
  * - ffmpeg orqali videodan to'liq MP3, Bass/8D/Slowed/Nightcore versiyalari va tanlangan
  *   sifatda (480/720/1080/1440p) MP4
  *
- * Instagram oqimi: havola -> «Musiqa yoki Video?» -> musiqa bo'lsa 1) to'liq musiqa,
- * 2–3) o'xshashlari; video bo'lsa sifat tanlanadi. Har qadamda kam tugma.
+ * Instagram oqimi: havola -> «Musiqa yoki Video?» -> musiqa bo'lsa tanlash kartasi
+ * (1️⃣ to'liq, 2️⃣ Shunga mos, 3️⃣ o'xshash, qo'shimcha versiyalar, ⬅️ Orqaga);
+ * musiqa topilmasa faqat ✂️ kesib berish + versiyalar + Orqaga; video bo'lsa
+ * 4 ta sifat tugmasi + ⬅️ Orqaga. Orqaga bosilganda «Musiqa yoki Video?» qaytadi.
  */
 
 import fs from 'node:fs';
@@ -1093,7 +1095,7 @@ export function buildInstagramChoiceView({ token, info = {} } = {}) {
   };
 }
 
-/** Video sifati tanlovi: faqat 4 ta sifat tugmasi. */
+/** Video sifati tanlovi: 4 ta sifat tugmasi va eng pastda ⬅️ Orqaga. */
 export function buildInstagramQualityView({ token } = {}) {
   return {
     text: '🎬 Qaysi sifatda tayyorlay? Birini tanla 👇',
@@ -1102,43 +1104,96 @@ export function buildInstagramQualityView({ token } = {}) {
         text: `📹 ${h}p`,
         callback_data: `mus:vid:${token}:${h}`,
       })),
+      [{ text: '⬅️ Orqaga', callback_data: `mus:back:${token}` }],
     ],
   };
 }
 
 /**
- * Musiqa topilgandan keyingi qisqa ro'yxat (foizsiz):
- * 1️⃣ to'liq musiqa pastda, 2️⃣–3️⃣ o'xshash qo'shiqlar.
+ * Instagram musiqasi natija kartasi (foizsiz, tanlash tugmalari bilan):
+ * - Qo'shiq topilsa: 1️⃣ qo'shiq nomi tugmasi, tagida 2️⃣ «Shunga mos» va 3️⃣ o'xshash
+ *   qo'shiq tugmasi, keyin 2 tadan qilib Bass/8D/Slowed/Nightcore va ⬅️ Orqaga.
+ * - Qo'shiq topilmasa: faqat ✂️ «Musiqani kesib berish», versiya qo'shimchalari va Orqaga.
  */
-export function buildInstagramMusicSummaryView({ track = null, similar = [], songStatus = '' } = {}) {
+export function buildInstagramMusicResultView({
+  token = '',
+  track = null,
+  similar = [],
+  songStatus = '',
+} = {}) {
   const lines = [];
   const title = String(track?.title || '').trim();
   const artist = String(track?.artist || '').trim();
+  const sims = (Array.isArray(similar) ? similar : []).slice(0, 2);
+  const keyboard = [];
+  const versionButtons = SONG_VERSIONS.map((v) => ({
+    text: v.button,
+    callback_data: `mus:ver:${token}:${v.id}`,
+  }));
+  const versionRows = [];
+  for (let i = 0; i < versionButtons.length; i += 2) {
+    versionRows.push(versionButtons.slice(i, i + 2));
+  }
+  const backRow = [{ text: '⬅️ Orqaga', callback_data: `mus:back:${token}` }];
+
   if (title) {
     lines.push("🎵 <b>Topdim!</b> Bu qo'shiq:");
     lines.push(
       `🎧 <b>${escapeHtmlText(clipText(title, 90))}</b>${artist ? ` — ${escapeHtmlText(clipText(artist, 70))}` : ''}`,
     );
     lines.push('');
-    lines.push("1️⃣ To'liq versiyasi pastda 👇");
-    const nums = ['2️⃣', '3️⃣'];
-    similar.slice(0, 2).forEach((s, i) => {
-      const t = escapeHtmlText(clipText(s.title, 60));
-      const a = s.artist ? ` — ${escapeHtmlText(clipText(s.artist, 45))}` : '';
-      lines.push(`${nums[i]} ${t}${a}`);
-    });
-    if (!similar.length) lines.push("😔 O'xshashini topa olmadim, lekin asl qo'shiq pastda 😊");
-    lines.push('', "😍 Bass, 8D, Slowed yoki Nightcore kerak bo'lsa — musiqaning tagidagi tugmalarni bos 🎶");
-  } else if (songStatus === 'error') {
+    lines.push("1️⃣ To'liq musiqa — 1-tugmada 👇");
+    if (sims[0]) {
+      const a = sims[0].artist ? ` — ${escapeHtmlText(clipText(sims[0].artist, 45))}` : '';
+      lines.push(`2️⃣ Shunga mos: <b>${escapeHtmlText(clipText(sims[0].title, 55))}</b>${a}`);
+    }
+    if (sims[1]) {
+      const a = sims[1].artist ? ` — ${escapeHtmlText(clipText(sims[1].artist, 45))}` : '';
+      lines.push(`3️⃣ Yana bir o'xshashi: <b>${escapeHtmlText(clipText(sims[1].title, 55))}</b>${a}`);
+    }
+    if (!sims.length) lines.push("😔 O'xshashini topa olmadim, lekin asl qo'shiq 1-tugmada 😊");
+    lines.push('', "😍 Bass, 8D, Slowed yoki Nightcore kerak bo'lsa — qo'shimcha tugmalarni bos 🎶");
+
+    // 1-tugma: 1-chi natijadagi qo'shiq nomi (to'liq musiqa)
+    keyboard.push([
+      {
+        text: `1️⃣ ${clipText(title, 28)}`,
+        callback_data: `mus:play:${token}:1`,
+      },
+    ]);
+    // 1-tugma tagida 2 ta tugma: «Shunga mos» (2️⃣) va 3️⃣ o'xshash qo'shiq
+    if (sims[0] || sims[1]) {
+      const simRow = [];
+      if (sims[0]) {
+        simRow.push({ text: '2️⃣ Shunga mos', callback_data: `mus:play:${token}:2` });
+      }
+      if (sims[1]) {
+        simRow.push({
+          text: `3️⃣ ${clipText(sims[1].title || "O'xshash qo'shiq", 24)}`,
+          callback_data: `mus:play:${token}:3`,
+        });
+      }
+      keyboard.push(simRow);
+    }
+    keyboard.push(...versionRows);
+    keyboard.push(backRow);
+    return { text: lines.join('\n').slice(0, 4096), keyboard };
+  }
+
+  if (songStatus === 'error') {
     lines.push(
-      "😕 Qo'shiqni aniqlashda xatolik chiqdi... lekin tushkunlikka tushma — videodagi musiqani to'liq kesib berdim, pastda 👇",
+      "😕 Qo'shiqni aniqlashda xatolik chiqdi... lekin videodagi musiqani to'liq kesib beraman 👇",
     );
   } else {
-    lines.push(
-      "😔 Qo'shiqni aniqlay olmadim, lekin videodagi musiqani to'liq kesib berdim — pastda 👇",
-    );
+    lines.push("😔 Qo'shiqni aniqlay olmadim... lekin videodagi musiqani to'liq kesib beraman 👇");
   }
-  return { text: lines.join('\n').slice(0, 4096) };
+  lines.push('', "😍 Bass, 8D, Slowed yoki Nightcore kerak bo'lsa — qo'shimcha tugmalarni bos 🎶");
+
+  // Qo'shiq topilmasa: faqat kesib berish + qo'shimcha versiyalar + Orqaga
+  keyboard.push([{ text: '✂️ Musiqani kesib berish', callback_data: `mus:cut:${token}` }]);
+  keyboard.push(...versionRows);
+  keyboard.push(backRow);
+  return { text: lines.join('\n').slice(0, 4096), keyboard };
 }
 
 /** Xatoni foydalanuvchiga tushunarli o'zbekcha xabarga aylantiradi. */

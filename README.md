@@ -207,17 +207,28 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
 - Instagram Reel/Post havolasi (masalan `https://www.instagram.com/reel/...`) yuborilsa,
   bot videoni **yt-dlp** orqali tekshiradi (public postlar uchun login/cookie kerak emas) va
   odamdek so'raydi: **🎵 Musiqa** yoki **🎬 Video** — birinchi xabarda jami 2 ta tugma.
-- **🎵 Musiqa** tanlansa: audio yuklab olinadi, Shazam orqali qo'shiq aniqlanadi va Deezer
-  (zaxira — iTunes) dan eng yaqin 2 ta o'xshash qo'shiq olinadi. Natija: **1️⃣ videodagi
-  musiqa to'liq holda** (192 kbps MP3, balandlik tekislangan), so'ng **2️⃣ va 3️⃣ o'xshash
-  qo'shiqlar** (30 soniyalik parcha). Foiz ko'rsatilmaydi.
-- To'liq musiqa ostida **4 ta versiya tugmasi** (2 tadan qatorga): `🔊 Bass`, `🎧 8D`,
-  `🐢 Slowed`, `⚡ Nightcore`. Bosilganda ffmpeg orqali yangi MP3 tayyorlanib yuboriladi;
-  tugmalar qolgan versiyalar bilan yangilanadi. Keyingi versiya **oxirgi natijaga**
-  qo'llanadi: masalan avval Slowed, keyin Bass bosilsa — Slowed qilingan musiqaning bassli
-  varianti yuboriladi. Qo'shiq aniqlanmasa ham to'liq musiqa va versiya tugmalari beriladi.
-- **🎬 Video** tanlansa: faqat **4 ta sifat tugmasi** chiqadi — `📹 480p`, `📹 720p`,
-  `📹 1080p`, `📹 1440p`. Video tanlangan sifatda H.264/AAC MP4 qilib yuboriladi:
+- **🎵 Musiqa** tanlansa: o'sha xabar avval «qidiryapman...» holatiga o'tadi, so'ng bitta
+  natija kartasi ochiladi (audio xabarlar o'z-o'zimdan yuborilmaydi). Kartada:
+  - sarlavhada **1-chi natija — qo'shiq nomi va ijrochi**, ostida 2️⃣ «Shunga mos» va
+    3️⃣ uchinchi qo'shiq nomi yoziladi; foiz ko'rsatilmaydi;
+  - **1-tugma** — 1-chi natijadagi qo'shiq nomi bilan; bosilsa videodagi musiqa to'liq
+    MP3 (192 kbps, balandlik tekislangan) qilib yuboriladi. **2️⃣ Shunga mos** va **3️⃣**
+    bosilsa 30 soniyalik o'xshash qo'shiq namunasi yuboriladi;
+  - ularning tagida 2 tadan qilib **4 ta qo'shimcha versiya tugmasi**: `🔊 Bass`,
+    `🎧 8D`, `🐢 Slowed`, `⚡ Nightcore`. Bosilganda ffmpeg orqali yangi MP3 tayyorlanib
+    yuboriladi; keyingi versiya **oxirgi natijaga** qo'llanadi (masalan avval Slowed,
+    keyin Bass bosilsa — Slowed qilingan musiqaning bassli varianti yuboriladi);
+  - eng pastda **⬅️ Orqaga** — xabar yana «🎵 Musiqa / 🎬 Video» tanloviga qaytadi. Orqaga
+    qaytib yana **🎵 Musiqa** bosilsa, qaytadan qidirilmasdan tayyor natija kartasi darhol
+    ochiladi (sessiya 1 soat saqlanadi).
+- Qo'shiq aniqlanmasa (yoki Shazam xatolik bersa): kartada faqat **✂️ Musiqani kesib
+  berish** (videodagi to'liq musiqa), xuddi shu versiya qo'shimchalari va **⬅️ Orqaga**
+  qoladi; ortiqcha 1/2/3 tugmalari chiqmaydi. To'liq musiqa va kesish faqat tugma
+  bosilganda tayyorlanadi.
+- **🎬 Video** tanlansa: **4 ta sifat tugmasi** — `📹 480p`, `📹 720p`, `📹 1080p`,
+  `📹 1440p` — va ularning ostida **⬅️ Orqaga**; Orqaga bosilsa havola tashlangandagi
+  «Musiqa yoki Video?» xabari qaytadi. Video tanlangan sifatda H.264/AAC MP4 qilib
+  yuboriladi:
   - aynan shu sifat mavjud bo'lsa — eng yuqori bitrate'li oqim olinadi;
   - pastroq sifat so'ralsa — undan yuqori eng yaqin oqim ffmpeg bilan kichraytiriladi
     (masalan 720p manbadan 480p);
@@ -545,7 +556,7 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Muddatlar: `/muddat [Nomi sana]` (ixtiyoriy `... N kun oldin`), `/muddatlar`, `/muddat_ochir N`
 - Valyuta: `/kurs`, `/kurs 100$`, `/kurs 500000 so'm`
 - Qo'shiq: audio fayl yuboring yoki ovozli xabarda «qo'shiqni top» deng; topilgach Bass/8D/Slowed/Nightcore versiyalarini tugma bilan tanlang
-- Instagram: havola yuboring → `🎵 Musiqa` (1️⃣ to'liq musiqa + 2️⃣–3️⃣ o'xshashlari, foizsiz; tagida Bass/8D/Slowed/Nightcore) yoki `🎬 Video` (480/720/1080/1440p)
+- Instagram: havola yuboring → `🎵 Musiqa` (1-tugma qo'shiq nomi, 2 `Shunga mos`, 3 o'xshash; versiyalar; `⬅️ Orqaga`; topilmasa `✂️ Musiqani kesib berish` + versiyalar + `⬅️ Orqaga`) yoki `🎬 Video` (480/720/1080/1440p + `⬅️ Orqaga`)
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
 - Kundalik: `/kundalik [matn]`, `/kundaliklar`, `/kundalik_ochir N` (eski `/note`, `/notes`, `/delnote` ham ishlaydi)
 - Eslatmalar: `/reminder [matn]`, `/reminders` (takrorlanuvchi eslatmalar uchun «har kuni / har hafta / har N kunda / har oyning N-sanasida»)
