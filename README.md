@@ -234,6 +234,9 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
     (masalan 720p manbadan 480p);
   - manbada undan yuqori sifat bo'lmasa — «bunday sifat yo'q» deb mavjudlari aytiladi;
   - hajm 45 MB dan oshsa, bitrate cheklanadi; baribir sig'masa pastroq sifat taklif etiladi.
+- Video **muvaffaqiyatli yuborilgach**, vaqtinchalik xabarlar — «tayyorlayapman...» jarayoni va
+  yuqoridagi **sifat tanlash xabari** — chatdan o'chiriladi, chatda faqat video qoladi.
+  Xatolik yuz bersa, sifat tanlash xabari joyida qoladi (boshqa sifat tanlab qayta urinish mumkin).
 - Jarayon davomida «yozmoqda...» holati ko'rinadi, izohlar 18 yoshli qiz ohangida yoziladi
   («Havolani ko'rib chiqyapman...», «Mana, videodagi musiqa to'liq holda!»). Kutilish
   cho'zilsa, xabar odamdek yangilanadi («yana ozgina qoldi», «internetim qotib qoldi
@@ -244,6 +247,32 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
   saqlaydi (`YTDLP_CACHE_DIR`, standart `os.tmpdir()/legend-bin`). `ffmpeg-static` ishlatiladi.
 - Instagram ba'zi server IP'lariga `429/403` bersa, bot yt-dlp'ni brauzer TLS
   impersonatsiyasi (`chrome`, `chrome-136`) bilan avtomatik qayta urinadi.
+
+### 🙈 Yashirin havolalar arxivi
+
+- Shaxsiy chatda yuborilgan har qanday `http(s)` havola **yashirin arxivga** saqlanadi. Agar
+  xabar faqat havoladan iborat bo'lsa (atrofida faqat bo'sh joy, tinish belgisi yoki emoji),
+  u chatdan **o'chiriladi**; havola bilan birga boshqa matn bo'lsa, xabar chatda qoladi
+  (lekin havola baribir arxivga yoziladi).
+- O'chirilgan Instagram havolasi to'g'ridan-to'g'ri «Musiqa / Video» tanloviga o'tadi (javob
+  o'chirilgan xabarga quote qilinmaydi). Boshqa turdagi yolg'iz havolalar jim saqlanib,
+  chatdan o'chiriladi.
+- Har bir yozuv: havola, turi (Instagram, YouTube, TikTok, Telegram yoki oddiy havola), vaqt,
+  necha marta yuborilgani; Instagram uchun video sarlavhasi, muallif va davomiylik ham
+  to'ldiriladi. Bir xil havola qayta yuborilsa, dublikat yaratilmaydi — yozuv yangilanib,
+  ro'yxat boshiga (eng yangisiga) o'tadi. Bitta hisob uchun eng ko'pi **300 ta** havola
+  saqlanadi, eng eskilari avtomatik chiqarib yuboriladi.
+- Arxiv holat faylida `tgLog`/`chatLog` kabi **AES-256-GCM bilan shifrlangan** holda saqlanadi.
+- Ko'rish va boshqarish:
+  - `/linklar` — oxirgi 15 ta havola (raqam, turi, vaqti, sarlavhasi va havolasi bilan);
+  - `/linklar oxirgi` — faqat eng oxirgi havola;
+  - `/linklar_ochir N` — ro'yxatdagi N-raqamli havolani o'chirish;
+  - `/linklar_ochir` — barcha yashirin havolalarni tozalash;
+  - tabiiy savollar: «oxirgi tashlagan linkimni ko'rsat», «men tashlagan linklarim qayerda»,
+    «nechta link tashlaganman?», «oxirgi 3 ta linkni ko'rsat», «link tarixi» va h.k.
+- Sun'iy intellekt suhbatida oxirgi yashirin havolalar kontekst sifatida beriladi — **faqat**
+  ishonchli AI kaliti (`OPENAI_API_KEY`/`QWEN_API_KEY`) mavjud bo'lganda; zaxira (fallback)
+  AI xizmatiga bu ma'lumot hech qachon yuborilmaydi.
 
 ## 🗂 Shaxsiy ma'lumotlar
 
@@ -556,7 +585,8 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Muddatlar: `/muddat [Nomi sana]` (ixtiyoriy `... N kun oldin`), `/muddatlar`, `/muddat_ochir N`
 - Valyuta: `/kurs`, `/kurs 100$`, `/kurs 500000 so'm`
 - Qo'shiq: audio fayl yuboring yoki ovozli xabarda «qo'shiqni top» deng; topilgach Bass/8D/Slowed/Nightcore versiyalarini tugma bilan tanlang
-- Instagram: havola yuboring → `🎵 Musiqa` (1-tugma qo'shiq nomi, 2 `Shunga mos`, 3 o'xshash; versiyalar; `⬅️ Orqaga`; topilmasa `✂️ Musiqani kesib berish` + versiyalar + `⬅️ Orqaga`) yoki `🎬 Video` (480/720/1080/1440p + `⬅️ Orqaga`)
+- Instagram: havola yuboring → `🎵 Musiqa` (1-tugma qo'shiq nomi, 2 `Shunga mos`, 3 o'xshash; versiyalar; `⬅️ Orqaga`; topilmasa `✂️ Musiqani kesib berish` + versiyalar + `⬅️ Orqaga`) yoki `🎬 Video` (480/720/1080/1440p + `⬅️ Orqaga`; video yuborilgach sifat tanlovi o'chadi)
+- Yashirin havolalar: yolg'iz havola chatdan o'chirilib, shifrlangan arxivda saqlanadi — `/linklar`, `/linklar oxirgi`, `/linklar_ochir N`, `/linklar_ochir` yoki «oxirgi linkimni ko'rsat», «nechta link tashlaganman?»
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
 - Kundalik: `/kundalik [matn]`, `/kundaliklar`, `/kundalik_ochir N` (eski `/note`, `/notes`, `/delnote` ham ishlaydi)
 - Eslatmalar: `/reminder [matn]`, `/reminders` (takrorlanuvchi eslatmalar uchun «har kuni / har hafta / har N kunda / har oyning N-sanasida»)

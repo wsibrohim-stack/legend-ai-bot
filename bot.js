@@ -381,6 +381,9 @@ const chatLog = {};
 // Shaxsiy Telegram yozishmalari (userbot orqali, oxirgi 7 kun):
 // { 'YYYY-MM-DD': { [accountKey]: { [peerKey]: { title, username, type, messages: [{ id, out, sender, ts, time, text }] } } } }
 const tgLog = {};
+// Yashirin havolalar arxivi: chatdan o'chirilgan linklar (keyin so'ralganda ko'rsatish uchun).
+// { [dataKey]: [{ id, url, kind, title, uploader, duration, ts, firstTs, count }] }
+const linkArchive = {};
 // Kirish urinishlari himoyasi (brute-force lockout): { [chatId]: { fails, lockCount, lockedUntil, lastFailAt } }
 const loginGuard = {};
 // Ertalabki birinchi «salom» javobi qaysi kuni yuborilgani: { [key]: 'YYYY-MM-DD' }
@@ -769,6 +772,7 @@ function collectState() {
     personal,
     chatLog,
     tgLog,
+    linkArchive,
     loginGuard,
     morningGreet,
     monitor: { ...monitorState },
@@ -792,6 +796,7 @@ function applyState(raw) {
     ['digestLog', digestLog],
     ['chatLog', chatLog],
     ['tgLog', tgLog],
+    ['linkArchive', linkArchive],
     ['loginGuard', loginGuard],
     ['morningGreet', morningGreet],
     ['secEvents', secEvents],
@@ -871,7 +876,7 @@ const STATE_CIPHER_KEY = VAULT_KEY
   : null;
 
 /**
- * Maxfiy/o'chib ketmasligi kerak bo'lgan kundaliklarni (tgLog, chatLog) saqlashda
+ * Maxfiy/o'chib ketmasligi kerak bo'lgan kundaliklarni (tgLog, chatLog, linkArchive) saqlashda
  * AES-256-GCM bilan shifrlaydi. Kalit VAULT_KEY'dan alohida maqsad bilan olinadi.
  */
 function encryptStateBlob(value) {
@@ -913,6 +918,7 @@ export function serializeStateForStorage(state) {
   if (STATE_CIPHER_KEY) {
     if (out.tgLog !== undefined) out.tgLog = encryptStateBlob(out.tgLog);
     if (out.chatLog !== undefined) out.chatLog = encryptStateBlob(out.chatLog);
+    if (out.linkArchive !== undefined) out.linkArchive = encryptStateBlob(out.linkArchive);
   }
   return out;
 }
@@ -926,6 +932,9 @@ export function deserializeStateFromStorage(raw) {
   }
   if (out.chatLog && typeof out.chatLog === 'object' && out.chatLog.__enc === 'v1') {
     out.chatLog = decryptStateBlob(out.chatLog, {});
+  }
+  if (out.linkArchive && typeof out.linkArchive === 'object' && out.linkArchive.__enc === 'v1') {
+    out.linkArchive = decryptStateBlob(out.linkArchive, {});
   }
   return out;
 }
@@ -1085,6 +1094,7 @@ export const store = {
   scheduledLast,
   chatLog,
   tgLog,
+  linkArchive,
   loginGuard,
   morningGreet,
   monitorState,
@@ -1466,11 +1476,13 @@ function rotateSessionsAfterPasswordChange(keepChatId) {
 }
 
 async function deleteUserMessage(chatId, messageId) {
-  if (!messageId) return;
+  if (!messageId) return false;
   try {
     await bot.deleteMessage(chatId, messageId);
+    return true;
   } catch {
     // Xabar eskirgan yoki o'chirishga ruxsat bo'lmasa ham davom etamiz
+    return false;
   }
 }
 
@@ -2879,6 +2891,375 @@ export async function interpretVoiceTranscript(transcript) {
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// 🔗 Yashirin havolalar arxivi: yuborilgan linklar chatdan o'chiriladi va
+// shifrlangan holatda saqlanadi (keyin so'ralganda ko'rsatish uchun).
+// ---------------------------------------------------------------------------
+export const LINK_ARCHIVE_MAX = 300;
+const HIDDEN_LINK_URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
+const HIDDEN_LINK_KINDS = {
+  instagram: { icon: '📸', label: 'Instagram' },
+  youtube: { icon: '▶️', label: 'YouTube' },
+  tiktok: { icon: '🎵', label: 'TikTok' },
+  telegram: { icon: '✈️', label: 'Telegram' },
+  link: { icon: '🔗', label: 'Havola' },
+};
+
+function hiddenLinkKindMeta(kind) {
+  return HIDDEN_LINK_KINDS[String(kind || '')] || HIDDEN_LINK_KINDS.link;
+}
+
+/** Havola oxiridagi ortiqcha tinish belgilarini olib tashlaydi; Instagram havolasini qisqartiradi. */
+export function normalizeHiddenLinkUrl(raw) {
+  let value = String(raw ?? '').trim();
+  if (!value) return '';
+  value = value.replace(/[)\]}>.,;:!?'"»”’]+$/g, '');
+  if (!/^https?:\/\//i.test(value) || value.length > 2048) return '';
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return '';
+  }
+  if (!/^https?:$/.test(parsed.protocol)) return '';
+  const host = parsed.hostname.toLowerCase();
+  if (/(^|\.)(instagram\.com|instagr\.am)$/.test(host)) {
+    const canonical = extractInstagramUrl(value);
+    if (canonical) return canonical;
+  }
+  return value;
+}
+
+/** Matndagi barcha http(s) havolalarni (takrorlanmagan holda) qaytaradi. */
+export function extractUrlsFromText(text) {
+  const raw = String(text ?? '');
+  const out = [];
+  const seen = new Set();
+  const re = new RegExp(HIDDEN_LINK_URL_RE.source, 'gi');
+  let m;
+  while ((m = re.exec(raw))) {
+    const url = normalizeHiddenLinkUrl(m[0]);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+/** Xabar faqat havola(lar)dan iboratmi (atrofida faqat bo'sh joy, tinish belgisi yoki emoji). */
+export function isStandaloneLinkMessage(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw || !extractUrlsFromText(raw).length) return false;
+  const re = new RegExp(HIDDEN_LINK_URL_RE.source, 'gi');
+  const rest = raw.replace(re, '').replace(/[\s\p{P}\p{S}]+/gu, '');
+  return rest === '';
+}
+
+export function hiddenLinkKind(url) {
+  try {
+    const host = new URL(String(url)).hostname.toLowerCase();
+    if (/(^|\.)(instagram\.com|instagr\.am)$/.test(host)) return 'instagram';
+    if (/(^|\.)(youtube\.com|youtu\.be)$/.test(host)) return 'youtube';
+    if (/(^|\.)(tiktok\.com)$/.test(host)) return 'tiktok';
+    if (/(^|\.)(t\.me|telegram\.me)$/.test(host)) return 'telegram';
+  } catch {
+    // noto'g'ri URL — umumiy tur
+  }
+  return 'link';
+}
+
+function cleanHiddenLinkMeta(value, max) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function newHiddenLinkId() {
+  return `l_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+/** Yashirin arxivga havola qo'shadi (bir xil havola yangilanib, oxiriga suriladi). */
+export function addHiddenLink(chatId, rawUrl, meta = {}, opts = {}) {
+  const url = normalizeHiddenLinkUrl(rawUrl);
+  if (!url) return null;
+  const key = dataKey(chatId);
+  if (!Array.isArray(linkArchive[key])) linkArchive[key] = [];
+  const list = linkArchive[key];
+  const ts = Number(opts.nowMs ?? meta.nowMs) || Date.now();
+  const base = {
+    url,
+    kind: hiddenLinkKind(url),
+    title: cleanHiddenLinkMeta(meta.title, 160),
+    uploader: cleanHiddenLinkMeta(meta.uploader, 80),
+    duration: Math.max(0, Number(meta.duration) || 0),
+    ts,
+  };
+  let entry;
+  const idx = list.findIndex((item) => item && item.url === url);
+  if (idx >= 0) {
+    const prev = list.splice(idx, 1)[0];
+    entry = {
+      ...prev,
+      ...base,
+      title: base.title || prev.title || '',
+      uploader: base.uploader || prev.uploader || '',
+      duration: base.duration || prev.duration || 0,
+      firstTs: Number(prev.firstTs || prev.ts) || ts,
+      count: Math.max(1, Number(prev.count) || 1) + 1,
+      id: prev.id || newHiddenLinkId(),
+    };
+  } else {
+    entry = { id: newHiddenLinkId(), ...base, firstTs: ts, count: 1 };
+  }
+  list.push(entry);
+  while (list.length > LINK_ARCHIVE_MAX) list.shift();
+  return entry;
+}
+
+/** Instagram havolasi ma'lumotlari aniqlangach, arxiv yozuvini to'ldiradi. */
+export function updateHiddenLinkMeta(chatId, rawUrl, meta = {}) {
+  const url = normalizeHiddenLinkUrl(rawUrl);
+  if (!url) return null;
+  const list = linkArchive[dataKey(chatId)];
+  if (!Array.isArray(list) || !list.length) return null;
+  let entry = null;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i] && list[i].url === url) {
+      entry = list[i];
+      break;
+    }
+  }
+  if (!entry) return null;
+  if (meta.title) entry.title = cleanHiddenLinkMeta(meta.title, 160);
+  if (meta.uploader) entry.uploader = cleanHiddenLinkMeta(meta.uploader, 80);
+  if (meta.duration) entry.duration = Math.max(0, Number(meta.duration) || 0);
+  if (meta.kind) entry.kind = cleanHiddenLinkMeta(meta.kind, 20) || entry.kind;
+  return entry;
+}
+
+/** Yashirin havolalar — eng yangisi birinchi. */
+export function listHiddenLinks(chatId) {
+  const list = linkArchive[dataKey(chatId)];
+  return Array.isArray(list) ? list.slice().reverse() : [];
+}
+
+/** Yashirin havolani o'chiradi: number = ro'yxatdagi 1-asos raqam (1 = eng yangi), null = hammasi. */
+export function removeHiddenLinks(chatId, number = null) {
+  const key = dataKey(chatId);
+  const list = Array.isArray(linkArchive[key]) ? linkArchive[key] : [];
+  if (!list.length) return 0;
+  if (number === null || number === undefined) {
+    const count = list.length;
+    delete linkArchive[key];
+    return count;
+  }
+  const n = Number(number);
+  const idx = Number.isInteger(n) ? list.length - n : -1;
+  if (idx < 0 || idx >= list.length) return 0;
+  list.splice(idx, 1);
+  if (list.length) linkArchive[key] = list;
+  else delete linkArchive[key];
+  return 1;
+}
+
+export function formatHiddenLinkTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const info = sst.tashkentNow(new Date(n));
+  return `${sst.formatUzDate(info, false)}, ${info.hhmm}`;
+}
+
+/** Yashirin havolalar ro'yxatini ko'rinishga aylantiradi. */
+export function formatHiddenLinksView(chatId, opts = {}) {
+  const all = listHiddenLinks(chatId);
+  const limit = Math.min(30, Math.max(1, Number(opts.limit) || 15));
+  if (!all.length) {
+    return (
+      '🔗 <b>Yashirin havolalar</b>\n\n' +
+      "Hozircha saqlangan havola yo'q. Havola yuborsangiz, u chatdan o'chirilib, shu yerda yashirin saqlanadi 🙈\n\n" +
+      "Ko'rish: <code>/linklar</code>"
+    );
+  }
+  if (opts.countOnly) {
+    const insta = all.filter((e) => e && e.kind === 'instagram').length;
+    const extra = insta ? ` (${insta} tasi Instagram)` : '';
+    return (
+      '🔗 <b>Yashirin havolalar</b>\n\n' +
+      `Jami <b>${all.length} ta</b> havola yashirin saqlangan${extra}.\n\n` +
+      "Ro'yxat: <code>/linklar</code> · oxirgisi: «oxirgi linkimni ko'rsat»"
+    );
+  }
+  const latestOnly = Boolean(opts.latestOnly);
+  const items = latestOnly ? all.slice(0, 1) : all.slice(0, limit);
+  const head = latestOnly
+    ? '🔗 <b>Oxirgi yashirin havola</b>'
+    : `🔗 <b>Yashirin havolalar</b> · ${all.length} ta`;
+  const blocks = [];
+  let used = head.length + 140;
+  for (let i = 0; i < items.length; i++) {
+    const e = items[i];
+    if (!e || !e.url) continue;
+    const meta = hiddenLinkKindMeta(e.kind);
+    const when = formatHiddenLinkTime(e.ts);
+    const lines = [];
+    const prefix = latestOnly ? '•' : `${i + 1}.`;
+    let first = `${prefix} ${meta.icon} <b>${escapeHtml(meta.label)}</b>`;
+    if (when) first += ` · ${escapeHtml(when)}`;
+    if (Number(e.count) > 1) first += ` · ${Number(e.count)} marta`;
+    lines.push(first);
+    const caption = [];
+    if (e.title) caption.push(String(e.title).replace(/\s+/g, ' ').trim().slice(0, 90));
+    if (e.uploader) caption.push(String(e.uploader).replace(/\s+/g, ' ').trim().slice(0, 60));
+    if (caption.length) lines.push(`   ${escapeHtml(caption.join(' — '))}`);
+    lines.push(`   <code>${escapeHtml(e.url)}</code>`);
+    const block = lines.join('\n');
+    if (blocks.length && used + block.length > 3400) break;
+    blocks.push(block);
+    used += block.length + 2;
+  }
+  const footer = latestOnly
+    ? 'Barchasi: <code>/linklar</code>'
+    : "🗑 O'chirish: <code>/linklar_ochir N</code> · hammasi: <code>/linklar_ochir</code>";
+  return truncate(`${head}\n\n${blocks.join('\n\n')}\n\n${footer}`, 3900);
+}
+
+function normalizeHiddenLinkQueryText(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[‘’ʻʼ`']/g, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Tabiiy savolni aniqlaydi: «oxirgi tashlagan linkimni ko'rsat»,
+ * «men tashlagan linklar qayerda», «nechta link tashlaganman» va h.k.
+ */
+export function parseHiddenLinkQuery(text) {
+  const norm = normalizeHiddenLinkQueryText(text);
+  if (!norm) return null;
+  const linkRoot = '(?:link|havola|ssilka|ссылка|ссылк|линк)';
+  if (!new RegExp(`(?:^|\\s)${linkRoot}[\\p{L}\\p{N}]*`, 'u').test(norm)) return null;
+  if (/(?:^|\s)(?:ochir|tozala|tozalash|clear|delete)(?:[\p{L}\p{N}]*)/u.test(norm)) {
+    return { kind: 'clear_hint' };
+  }
+  const countWord = /(?:^|\s)(?:nechta|necha|soni|nechtasi|сколько)(?=\s|$)/u.test(norm);
+  const pastSend = new RegExp(
+    `(?:^|\\s)(?:tashla|yubor|saqla)(?:gan|dim|di|dilar|ganim|ganlar)[\\p{L}]*`,
+    'u',
+  ).test(norm);
+  const possessive = new RegExp(
+    `(?:^|\\s)${linkRoot}(?:lar)?(?:im|m)[\\p{L}]*`,
+    'u',
+  ).test(norm);
+  const showVerb = new RegExp(
+    `(?:^|\\s)${linkRoot}(?:lar)?ni\\s+(?:korsat|ayt|chiqar|ber|royxat|top)`,
+    'u',
+  ).test(norm);
+  const historyWord = new RegExp(
+    `(?:^|\\s)${linkRoot}[\\p{L}]*\\s+(?:tarix|tarixi|history)`,
+    'u',
+  ).test(norm);
+  const lastWord =
+    /(?:^|\s)(?:oxirgi|songgi|songi)(?=\s|$)/u.test(norm) ||
+    /(?:^|\s)eng yangi(?=\s|$)/u.test(norm);
+  const foreignRecall =
+    /(?:^|\s)(?:my|hidden|saved)\s+(?:links?|urls?)(?=\s|$)/u.test(norm) ||
+    /(?:^|\s)(?:show|list)\s+(?:my\s+)?(?:links?|urls?)(?=\s|$)/u.test(norm) ||
+    /(?:^|\s)(?:мои|покажи|список|моих)(?=\s|$)/u.test(norm);
+  if (!(pastSend || possessive || showVerb || historyWord || lastWord || countWord || foreignRecall)) {
+    return null;
+  }
+  if (countWord) return { kind: 'count' };
+  const lastNMatch = norm.match(
+    /(?:^|\s)oxirgi\s+(\d{1,2})\s+(?:ta\s+)?(?:link|havola|ssilka|ссылка|линк)/u,
+  );
+  if (lastNMatch) {
+    const n = Math.min(30, Math.max(1, Number(lastNMatch[1]) || 1));
+    return { kind: 'list', limit: n };
+  }
+  if (lastWord) {
+    const plural = new RegExp(
+      `(?:^|\\s)${linkRoot}(?:lar|larim|larini|larimni|larimiz)[\\p{L}]*`,
+      'u',
+    ).test(norm);
+    if (!plural) return { kind: 'latest', latestOnly: true, limit: 1 };
+  }
+  return { kind: 'list', limit: 15 };
+}
+
+/**
+ * Shaxsiy chatda yuborilgan havolalarni yashirin arxivga saqlaydi va xabar
+ * faqat havoladan iborat bo'lsa uni chatdan o'chiradi.
+ * deps.deleteMessage — testlar uchun (standart: Telegram deleteMessage).
+ */
+export async function archiveAndHideLinks(chatId, msg, text, deps = {}) {
+  const result = { entries: [], standalone: false, deleted: false };
+  if (String(msg?.chat?.type || '') !== 'private') return result;
+  const urls = extractUrlsFromText(text);
+  if (!urls.length) return result;
+  for (const url of urls) {
+    const entry = addHiddenLink(chatId, url, {});
+    if (entry) result.entries.push(entry);
+  }
+  if (!result.entries.length) return result;
+  result.standalone = isStandaloneLinkMessage(text);
+  if (!result.standalone || !msg?.message_id) return result;
+  const del = typeof deps.deleteMessage === 'function' ? deps.deleteMessage : deleteUserMessage;
+  try {
+    const ok = await del(chatId, msg.message_id);
+    result.deleted = ok !== false;
+  } catch {
+    result.deleted = false;
+  }
+  return result;
+}
+
+async function answerHiddenLinksQuery(chatId, query, msg = null) {
+  const replyOpts =
+    msg?.message_id
+      ? { reply_to_message_id: msg.message_id, allow_sending_without_reply: true }
+      : {};
+  if (query?.kind === 'clear_hint') {
+    await sendMessage(
+      chatId,
+      "🔗 Yashirin havolalarni o'chirish uchun: <code>/linklar_ochir N</code> yoki hammasini: <code>/linklar_ochir</code>",
+      replyOpts,
+    );
+    return;
+  }
+  await sendMessage(chatId, formatHiddenLinksView(chatId, query || {}), replyOpts);
+}
+
+/**
+ * Video muvaffaqiyatli yuborilgach, vaqtinchalik xabarlarni (progress va yuqoridagi
+ * sifat tanlash xabari) chatdan o'chiradi. deps.deleteMessage — testlar uchun.
+ */
+export async function cleanupVideoMessagesAfterSend(chatId, messageIds = [], deps = {}) {
+  const del =
+    typeof deps.deleteMessage === 'function'
+      ? deps.deleteMessage
+      : async (cid, mid) => {
+          await bot.deleteMessage(cid, mid);
+        };
+  const ids = [
+    ...new Set(
+      (Array.isArray(messageIds) ? messageIds : [messageIds]).filter(
+        (id) => id !== null && id !== undefined && id !== '',
+      ),
+    ),
+  ];
+  const deleted = [];
+  for (const id of ids) {
+    try {
+      const ok = await del(chatId, id);
+      if (ok !== false) deleted.push(id);
+    } catch {
+      // eskirgan yoki allaqachon o'chirilgan xabar
+    }
+  }
+  return deleted;
+}
+
 export function assistantContextLines(chatId) {
   const key = dataKey(chatId);
   const lines = [];
@@ -2903,6 +3284,20 @@ export function assistantContextLines(chatId) {
     lines.push("Kundalikdan so'nggi yozuvlar:");
     for (const n of noteList.slice(-5)) {
       lines.push(`- ${String(n.text || '').replace(/\n/g, ' ').slice(0, 200)}`);
+    }
+  }
+  const linkList = listHiddenLinks(chatId);
+  if (linkList.length) {
+    lines.push(
+      "Foydalanuvchi botga yuborgan va chatdan yashirin o'chirilgan havolalar (eng yangisi birinchi):",
+    );
+    for (const item of linkList.slice(0, 8)) {
+      if (!item?.url) continue;
+      const meta = hiddenLinkKindMeta(item.kind);
+      const parts = [formatHiddenLinkTime(item.ts), meta.label];
+      if (item.title) parts.push(cleanHiddenLinkMeta(item.title, 100));
+      if (item.uploader) parts.push(`(${cleanHiddenLinkMeta(item.uploader, 50)})`);
+      lines.push(`- ${parts.filter(Boolean).join(' · ')} · ${item.url}`);
     }
   }
   let personalRows = [];
@@ -8043,6 +8438,16 @@ async function handleInstagramMediaLink(chatId, url, msg = null) {
     progress = await sendMessage(chatId, "Havolani ko'rib chiqyapman... bir soniya 👀", replyOpts);
     dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'legend-media-'));
     const info = await fetchMediaInfo(url);
+    if (
+      updateHiddenLinkMeta(chatId, url, {
+        kind: 'instagram',
+        title: info?.title || '',
+        uploader: info?.uploader || '',
+        duration: info?.duration || 0,
+      })
+    ) {
+      saveState();
+    }
     const heights = availableVideoHeights(info);
     if (!heights.length) {
       const e = new Error('Video topilmadi');
@@ -8452,14 +8857,9 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
       },
     );
     if (!sent) throw new Error('Video yuborilmadi');
-    if (progress?.message_id) {
-      try {
-        await bot.deleteMessage(chatId, progress.message_id);
-      } catch {
-        // eskirgan xabar
-      }
-      progress = null;
-    }
+    // Chatda faqat video qolsin: progress va yuqoridagi sifat tanlash xabari o'chiriladi.
+    await cleanupVideoMessagesAfterSend(chatId, [progress?.message_id, query?.message?.message_id]);
+    progress = null;
   } catch (err) {
     console.error('Video tayyorlash xatosi:', redactSecrets(err?.message || err));
     const hint =
@@ -8642,18 +9042,20 @@ export function buildHelpText() {
     '📔 <b>KUNDALIK VA ESLATMALAR</b>',
     '• <code>/kundalik [matn]</code> · <code>/kundaliklar</code> · <code>/kundalik_ochir N</code>',
     "• <code>/reminder [matn]</code> — eslatma qo'yish · <code>/reminders</code> — ro'yxat",
-    "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chsa <b>60 daqiqagacha</b> kechiksa ham yetadi",
-    "• Takrorlanuvchi: «har kuni soat 09:00 da dori ichish» · «har dushanba, chorshanba soat 10:00 da ...» · «har 2 kunda ...» · «har oyning 1-sanasida ...»",
+    "• Eslatma vaqti kelganda darhol yuboriladi (bot o'chsa <b>60 daqiqagacha</b> kechiksa ham)",
+    "• Takrorlanuvchi: «har kuni 09:00 da ...» · «har dushanba 10:00 da ...» · «har 2 kunda» · «har oyning 1-sanasi»",
     '',
     '🎤 <b>OVOZLI XABAR</b>',
     "• Ovozli xabar matnga aylanadi va xuddi matndek bajariladi: «vazifa qo'sh...» · «eslatib qo'y...»",
-    "• Ovozda savol bersangiz, AI ovozli xabar bilan javob ham qaytaradi",
+    "• Ovozda savol bersangiz, AI ovozli javob ham qaytaradi",
     "• Ovoz yoki audio yuboring — qo'shiq topiladi; Bass/8D/Slowed/Nightcore ham tayyorlanadi",
     '',
     "🎬 <b>INSTAGRAM HAVOLA, MUSIQA VA VIDEO</b>",
     "• Instagram havola — so'raladi: 🎵 Musiqa yoki 🎬 Video",
-    "• Musiqa kartasi: 1) qo'shiq nomi, 2) shunga mos, 3) o'xshash; versiyalar, ⬅️ Orqaga",
-    "• Mos topilmasa: ✂️ kesib berish + versiyalar + ⬅️ Orqaga; Video: 4 sifat + ⬅️ Orqaga",
+    "• Musiqa: 1) qo'shiq nomi, 2) shunga mos, 3) o'xshash; versiyalar, ⬅️ Orqaga",
+    "• Mos topilmasa: ✂️ kesish + versiyalar + ⬅️ Orqaga; Video: 4 sifat + ⬅️ Orqaga",
+    "• Video yuborilgach sifat tanlovi o'chadi; havola chatdan o'chib, yashirin saqlanadi",
+    "• <code>/linklar [oxirgi]</code> · <code>/linklar_ochir N</code> — yashirin havolalar",
     '',
     "🎂 <b>TUG'ILGAN KUNLAR</b>",
     '• <code>/tugilgan Ali 25.12</code> · <code>/tugilganlar</code> · <code>/tugilgan_ochir N</code>',
@@ -8661,28 +9063,28 @@ export function buildHelpText() {
     '',
     '🧾 <b>MUDDAT KUZATUVI</b>',
     '• <code>/muddat Pasport 2027-05-01</code> · <code>/muddatlar</code> · <code>/muddat_ochir N</code>',
-    "• Pasport, ID, internet yoki to'lov muddati tugashidan oldin eslatadi (<code>... 5 kun oldin</code>)",
+    "• Pasport, ID, internet yoki to'lov muddatini eslatadi (<code>... 5 kun oldin</code>)",
     '',
     '💱 <b>VALYUTA VA PAROLLAR</b>',
-    "• <code>/kurs</code> · <code>/kurs 100$</code> · <code>/kurs 500000 so'm</code> — USD/UZS kursi (kunlik hisobotda ham)",
-    '• <code>/parolgen 20</code> — kuchli tasodifiy parol (8–128 belgi) · <code>/parolsifati</code> — seyf parollari kuchi',
+    "• <code>/kurs</code> · <code>/kurs 100$</code> · <code>/kurs 500000 so'm</code> — USD/UZS (hisobotda ham)",
+    '• <code>/parolgen 20</code> — tasodifiy parol (8–128) · <code>/parolsifati</code> — seyf parollari kuchi',
     '',
     '⏰ <b>AVTOMATIK XABARLAR</b>',
     `🌅 Ertalabki xabar — har kuni <b>${MORNING_LABEL}</b> · 📊 Kunlik hisobot — har kuni <b>${REPORT_LABEL}</b>`,
     `🛡 Xavfsizlik hisoboti — har kuni <b>${SECURITY_REPORT_LABEL}</b> (faqat egasiga)`,
     '• <code>/digest on | off</code> · <code>/hisobot on | off</code> · <code>/xavfsizlik</code>',
-    `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi; tunda rejalashtirilgan eslatma bo'lsa, uyg'oq qoladi`,
+    `🌙 Uyqu rejimi: <b>${SLEEP_LABEL}–${WAKE_LABEL}</b> — tunda bot uxlaydi; tunda eslatma bo'lsa, uyg'oq qoladi`,
     '',
     '🤖 <b>MEDIA VA KUZATUV (FAQAT SO‘RALGANDA)</b>',
-    "• «Saqlangan xabarlardan PUBG rasmlarini 2-chi akkauntimga yubor» — so'ralganda bir marta qidiradi, ro'yxatni tasdiqlaysiz; fonda o'zi yubormaydi",
-    "• «PUBG haqida yangi xabar kelsa menga xabar ber» · «Aziz yozsa menga xabar ber» — oxirgi 24 soatni bir marta tekshiradi; fonda kuzatmaydi",
+    "• «Saqlangan xabarlardan PUBG rasmlarini 2-chi akkauntimga yubor» — so'ralganda bir marta qidiradi, ro'yxatni tasdiqlaysiz",
+    "• «PUBG haqida yangi xabar kelsa menga xabar ber» · «Aziz yozsa menga xabar ber» — oxirgi 24 soatni bir marta tekshiradi, fonda kuzatmaydi",
     '• Yordam: <code>/avto</code> · <code>/kuzatuv</code>',
     '',
     '🧮 <b>BOSHQA BUYRUQLAR</b>',
     '• <code>/ai savol</code> · <code>/cancel</code> · <code>/weather [shahar]</code> · <code>/malumot</code> · <code>/parollar</code>',
     '• <code>/calc ifoda</code> · <code>/translate</code> · <code>/random</code> · <code>/game</code> · <code>/stats</code> · <code>/logout</code>',
-    '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
-    "• Media yuborish: yuqoridagi kabi — faqat o'z akkauntlaringiz o'rtasida, ro'yxat va «✅ Yuborish» bilan tasdiqlaysiz, 10 daqiqa, 30 tagacha",
+    '• <code>/suhbatlar [sana] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
+    "• Media: faqat o'z akkauntlaringiz o'rtasida, «✅ Yuborish» bilan tasdiqlaysiz (10 daqiqa, 30 tagacha)",
     '',
     "<blockquote>💡 Shunchaki yozing — AI odamdek suhbatlashadi, muhim narsalarni eslab qoladi. Xotira: /malumot</blockquote>",
   ].join('\n');
@@ -9486,8 +9888,24 @@ Bu botga kirish uchun parol kerak.
         return;
       }
 
+      // Yashirin havolalar: shaxsiy chatda yuborilgan linklarni saqlab, chatdan o'chiramiz.
+      const hiddenLinkInfo =
+        !fromVoice && typeof msg.text === 'string'
+          ? await archiveAndHideLinks(chatId, msg, text)
+          : { entries: [], standalone: false, deleted: false };
+      const hiddenLinkDeleted = Boolean(hiddenLinkInfo?.deleted);
+      const hiddenInstagramUrl = hiddenLinkDeleted ? extractInstagramUrl(text) : null;
+      if (hiddenLinkInfo?.entries?.length) saveState();
+      if (hiddenLinkDeleted && !hiddenInstagramUrl) return;
+      if (hiddenInstagramUrl) {
+        // Instagram havolasi chatdan o'chirildi: to'g'ridan-to'g'ri media oqimiga o'tamiz.
+        delete gameSessions[chatId];
+        await handleInstagramMediaLink(chatId, hiddenInstagramUrl, null);
+        return;
+      }
+
       // Suhbat tarixiga yozamiz (keyingi hisobot uchun); seyf/parol kirmaydi.
-      recordChatMessage(chatId, 'user', text);
+      if (!hiddenLinkDeleted) recordChatMessage(chatId, 'user', text);
 
       // Ertalabki birinchi «salom»: kecha va'dalari + bugungi vazifalar
       if (!gameSessions[chatId] && (await maybeSendMorningGreeting(chatId, text))) return;
@@ -9499,6 +9917,14 @@ Bu botga kirish uchun parol kerak.
       if (menuRoute) {
         delete gameSessions[chatId];
         await handleMenuRoute(chatId, menuRoute, msg);
+        return;
+      }
+
+      // Yashirin havolalar haqidagi tabiiy savol («oxirgi linkimni ko'rsat»)
+      const hiddenLinkQuery = hiddenLinkInfo?.entries?.length ? null : parseHiddenLinkQuery(text);
+      if (hiddenLinkQuery) {
+        delete gameSessions[chatId];
+        await answerHiddenLinksQuery(chatId, hiddenLinkQuery, msg);
         return;
       }
 
@@ -10581,6 +11007,51 @@ To'xtatish uchun /cancel yuboring.
   };
   command(/^\/kundalik_ochir(?:@\w+)?(?:\s+(\d+))?$/, handleDiaryDeleteCommand);
   command(/^\/delnote(?:@\w+)?(?:\s+(\d+))?$/, handleDiaryDeleteCommand);
+
+  // /linklar [oxirgi] — yashirin saqlangan havolalar ro'yxati
+  command(/^\/linklar(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const arg = String(match?.[1] || '').trim();
+    const view = /^(?:oxirgi|songgi|so'nggi|so‘nggi|eng yangi)$/i.test(arg)
+      ? { latestOnly: true, limit: 1 }
+      : { limit: 15 };
+    await sendMessage(chatId, formatHiddenLinksView(chatId, view));
+  });
+
+  // /linklar_ochir [N] — yashirin havolalarni o'chirish (N yoki hammasi)
+  command(/^\/linklar_ochir(?:@\w+)?(?:\s+(\d+))?$/, async (msg, match) => {
+    const chatId = String(msg.chat.id);
+    if (!isAuthenticated(chatId)) {
+      await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
+      return;
+    }
+    const list = listHiddenLinks(chatId);
+    if (!list.length) {
+      await sendMessage(chatId, "🔗 Yashirin havolalar hozircha yo'q.");
+      return;
+    }
+    if (match?.[1]) {
+      const n = Number(match[1]);
+      if (!Number.isInteger(n) || n < 1 || n > list.length) {
+        await sendMessage(
+          chatId,
+          `❌ Havola raqamini to'g'ri kiriting (1–${list.length}). Ro'yxat: /linklar`,
+        );
+        return;
+      }
+      removeHiddenLinks(chatId, n);
+      saveState();
+      await sendMessage(chatId, `🗑 ${n}-havola yashirin arxivdan o'chirildi.`);
+      return;
+    }
+    const removed = removeHiddenLinks(chatId, null);
+    saveState();
+    await sendMessage(chatId, `🗑 Yashirin havolalar tozalandi (${removed} ta).`);
+  });
 
   // /calc [ifoda]
   command(/^\/calc(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
@@ -11706,6 +12177,8 @@ export function buildBotCommands() {
       { command: 'kundalik', description: "Kundalikka yozuv qo'shish" },
       { command: 'kundaliklar', description: 'Kundalik yozuvlari' },
       { command: 'kundalik_ochir', description: "Kundalik yozuvini o'chirish (N)" },
+      { command: 'linklar', description: 'Yashirin saqlangan havolalar' },
+      { command: 'linklar_ochir', description: "Yashirin havolalarni o'chirish (N yoki hammasi)" },
       { command: 'reminder', description: 'Eslatma qo\'yish' },
       { command: 'reminders', description: 'Eslatmalar ro\'yxati' },
       { command: 'digest', description: 'Ertalabki xabar 06:30 (on/off)' },
