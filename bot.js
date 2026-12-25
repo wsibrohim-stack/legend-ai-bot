@@ -7542,7 +7542,7 @@ export function buildHelpText() {
     '• <code>/suhbatlar [kecha|YYYY-MM-DD] [ism]</code> — shaxsiy Telegram yozishmalari (7 kun)',
     "• Media yuborish: «Saqlangan xabarlardan PUBG rasmlarini topib 2-chi akkauntimga yubor» (matn/ovoz) — faqat o'z akkauntlaringiz o'rtasida, avval ro'yxat va «✅ Yuborish» bilan tasdiqlaysiz, 10 daqiqa amal qiladi, bir buyruqda 30 tagacha",
     '',
-    "<blockquote>💡 Maslahat: shunchaki yozing — AI odamdek suhbatlashadi va siz haqingizdagi muhim narsalarni avtomatik eslab qoladi. Xotira: /malumotlarim</blockquote>",
+    "<blockquote>💡 Maslahat: shunchaki yozing — AI odamdek suhbatlashadi va siz haqingizdagi muhim narsalarni avtomatik eslab qoladi. Xotira: /malumot</blockquote>",
   ].join('\n');
 }
 
