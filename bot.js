@@ -49,7 +49,9 @@ import {
   findSimilarSongs,
   fetchPreviewAudio,
   previewAudioExtension,
-  buildInstagramResultView,
+  buildInstagramChoiceView,
+  buildInstagramQualityView,
+  buildInstagramMusicSummaryView,
   describeMediaError,
   makeSafeFileName,
   warmUpYtDlp,
@@ -77,7 +79,9 @@ export {
   findSimilarSongs,
   fetchPreviewAudio,
   previewAudioExtension,
-  buildInstagramResultView,
+  buildInstagramChoiceView,
+  buildInstagramQualityView,
+  buildInstagramMusicSummaryView,
   describeMediaError,
   computeSimilarityScore,
   makeSafeFileName,
@@ -1780,6 +1784,54 @@ function startChatActionHeartbeat(chatId, action = 'typing', intervalMs = 4000) 
     if (stopped) return;
     stopped = true;
     clearInterval(timer);
+  };
+}
+
+/**
+ * Uzoq davom etayotgan ishda kutish xabarini odamdek yangilab turadi:
+ * «yana ozgina qoldi», «internetim qotib qoldi», «internetim sekinligi uchun uzur...».
+ */
+function humanWaitUpdates(kind = 'default') {
+  if (kind === 'video') {
+    return [
+      { afterMs: 15000, text: "⏳ So'rovning ozgina qismi qoldi... yana bir oz kutib tur 🙂" },
+      { afterMs: 35000, text: "😅 Internetim qotib qoldi shekilli... uzur, hoziroq davom etaman 🙏" },
+      { afterMs: 65000, text: "🥺 Internetim sekinligi uchun uzur... hoziroq tayyor bo'ladi, kutyapman 🙂" },
+    ];
+  }
+  if (kind === 'music') {
+    return [
+      { afterMs: 15000, text: "⏳ So'rovning ozgina qismi qoldi... hoziroq topaman 😊" },
+      { afterMs: 35000, text: "😅 Internetim qotib qoldi shekilli... uzur, yana bir oz sabr qil 🙏" },
+      { afterMs: 65000, text: "🥺 Internetim sekinligi uchun uzur... hoziroq bo'ladi, kutyapman 🙂" },
+    ];
+  }
+  return [
+    { afterMs: 15000, text: "⏳ Yana ozgina qoldi... hoziroq bo'ladi 😊" },
+    { afterMs: 35000, text: "😅 Internetim qotib qoldi shekilli... uzur, yana bir oz sabr qil 🙏" },
+    { afterMs: 65000, text: "🥺 Internetim sekinligi uchun uzur... hoziroq tugataman, kutyapman 🙂" },
+  ];
+}
+
+/** Rejalashtirilgan kutish xabarlarini tahrirlaydi; qaytarilgan funksiya taymerlarni to'xtatadi. */
+function startProgressUpdates(chatId, messageId, updates = []) {
+  if (!bot || !messageId || !Array.isArray(updates) || !updates.length) return () => {};
+  const timers = [];
+  for (const u of updates) {
+    const t = setTimeout(() => {
+      Promise.resolve(
+        bot.editMessageText(u.text, {
+          chat_id: chatId,
+          message_id: messageId,
+          parse_mode: 'HTML',
+        }),
+      ).catch(() => {});
+    }, Math.max(0, Number(u.afterMs) || 0));
+    if (typeof t.unref === 'function') t.unref();
+    timers.push(t);
+  }
+  return () => {
+    for (const t of timers) clearTimeout(t);
   };
 }
 
@@ -7605,6 +7657,14 @@ export function buildSongVersionKeyboard(token, prefix = 'sng', opts = {}) {
   }));
 }
 
+/** Tugmalarni bir qatorga 2 tadan (mobil ekranga sig'ishi uchun) joylashtiradi. */
+export function toInlineRows(buttons = [], perRow = 2) {
+  const rows = [];
+  const cols = Math.max(1, Number(perRow) || 2);
+  for (let i = 0; i < buttons.length; i += cols) rows.push(buttons.slice(i, i + cols));
+  return rows;
+}
+
 /** Tayyorlangan versiya uchun tabiiy, 18 yoshli qiz ohangidagi izoh. */
 export function formatSongVersionCaption(version, track = {}, opts = {}) {
   const v = typeof version === 'string' ? getSongVersion(version) : version;
@@ -7613,7 +7673,38 @@ export function formatSongVersionCaption(version, track = {}, opts = {}) {
   const title = String(track?.title || '').trim();
   const artist = String(track?.artist || '').trim();
   if (title) lines.push(`🎵 <b>${escapeHtml(title)}</b>${artist ? ` — ${escapeHtml(artist)}` : ''}`);
-  if (opts.context === 'instagram') lines.push('<i>Videodagi musiqadan tayyorlandi 😊</i>');
+  return lines.join('\n').slice(0, 1024);
+}
+
+/** Instagram videodan olingan to'liq musiqa izohi (1️⃣). */
+export function formatInstagramFullSongCaption({ track = null, title = '', artist = '' } = {}) {
+  const lines = [];
+  const t = String(track?.title || title || '').trim();
+  const a = String(track?.artist || artist || '').trim();
+  if (track?.title) {
+    lines.push(`🎵 <b>${escapeHtml(clipCaption(t, 90))}</b>${a ? ` — ${escapeHtml(clipCaption(a, 70))}` : ''}`);
+    lines.push("😍 Mana, videodagi musiqa to'liq holda!");
+    lines.push("🔊 Bass, 🎧 8D, 🐢 Slowed yoki ⚡ Nightcore kerak bo'lsa — pastdan tanla 🎶");
+  } else {
+    lines.push('🎵 <b>Mana, videodagi musiqa!</b>');
+    if (t) lines.push(`🎧 ${escapeHtml(clipCaption(t, 90))}${a ? ` — ${escapeHtml(clipCaption(a, 70))}` : ''}`);
+    lines.push("😊 To'liq kesib berdim — eshitib ko'r 🎶");
+    lines.push("🔊 Bass, 🎧 8D, 🐢 Slowed yoki ⚡ Nightcore kerak bo'lsa — pastdan tanla 😍");
+  }
+  return lines.join('\n').slice(0, 1024);
+}
+
+/** O'xshash qo'shiq namunasi izohi: 2️⃣ yoki 3️⃣, foizsiz. */
+export function formatInstagramSimilarCaption(index = 0, item = {}) {
+  const num = Number(index) <= 0 ? '2️⃣' : '3️⃣';
+  const t = escapeHtml(clipCaption(item.title || '', 65));
+  const a = escapeHtml(clipCaption(item.artist || '', 50));
+  const lines = [`${num} <b>${t}</b>${a ? ` — ${a}` : ''}`];
+  lines.push(
+    Number(index) <= 0
+      ? "🎧 Shunga o'xshash qo'shiq — 30 soniyalik parchasi 😊"
+      : "🎧 Yana bir o'xshashi — 30 soniyalik parchasi 😊",
+  );
   return lines.join('\n').slice(0, 1024);
 }
 
@@ -7696,7 +7787,7 @@ async function sendRecognizedSong(chatId, buffer, result, opts = {}) {
     }
   }
   const extra = session
-    ? { reply_markup: { inline_keyboard: [buildSongVersionKeyboard(session.token, 'sng')] } }
+    ? { reply_markup: { inline_keyboard: toInlineRows(buildSongVersionKeyboard(session.token, 'sng'), 2) } }
     : {};
   await sendWithMenu(chatId, formatSongResult(result, { variations: Boolean(session) }), extra);
   return result;
@@ -7732,8 +7823,10 @@ async function sendSongVersionAudio(chatId, query, source, versionId, opts = {})
   const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   let progress = null;
   let outPath = '';
+  let stopUpdates = () => {};
   try {
     progress = await sendMessage(chatId, version.progress);
+    stopUpdates = startProgressUpdates(chatId, progress?.message_id, humanWaitUpdates('version'));
     const inputPath = typeof opts.getInputPath === 'function' ? await opts.getInputPath() : source.sourcePath;
     if (!inputPath || !fs.existsSync(inputPath)) {
       const e = new Error('Manba audio topilmadi');
@@ -7774,7 +7867,7 @@ async function sendSongVersionAudio(chatId, query, source, versionId, opts = {})
         performer: artist ? String(artist).slice(0, 200) : undefined,
         duration: dur ? Math.round(dur) : undefined,
         parse_mode: 'HTML',
-        ...(keyboard.length ? { reply_markup: { inline_keyboard: [keyboard] } } : {}),
+        ...(keyboard.length ? { reply_markup: { inline_keyboard: toInlineRows(keyboard, 2) } } : {}),
       },
       {
         filename: `${makeSafeFileName(title, 'qoshiq')}-${version.id}.mp3`,
@@ -7782,6 +7875,21 @@ async function sendSongVersionAudio(chatId, query, source, versionId, opts = {})
       },
     );
     if (!sent) throw new Error('Audio yuborilmadi');
+    // Natijani sessiyada saqlaymiz: keyingi versiya (masalan, Slowed'dan keyin Bass)
+    // asl manbadan emas, aynan shu chiqqan musiqadan tayyorlanadi.
+    const finalPath = path.join(dir, `current-${Date.now()}-${version.id}.mp3`);
+    try {
+      await fs.promises.rename(outPath, finalPath);
+    } catch {
+      await fs.promises.copyFile(outPath, finalPath);
+    }
+    const prevCurrent = source.currentAudioPath;
+    source.currentAudioPath = finalPath;
+    if (prevCurrent && prevCurrent !== finalPath) {
+      fs.promises.rm(prevCurrent, { force: true }).catch(() => {});
+    }
+    await fs.promises.rm(outPath, { force: true }).catch(() => {});
+    outPath = '';
     if (progress?.message_id) {
       try {
         await bot.deleteMessage(chatId, progress.message_id);
@@ -7814,6 +7922,7 @@ async function sendSongVersionAudio(chatId, query, source, versionId, opts = {})
     }
     return false;
   } finally {
+    stopUpdates();
     stopTyping();
     source.busy = false;
     if (outPath) fs.promises.rm(outPath, { force: true }).catch(() => {});
@@ -7839,6 +7948,7 @@ async function handleSongCallback(chatId, query, data) {
   }
   await sendSongVersionAudio(chatId, query, session, parts[3], {
     fallbackTitle: session.track?.title || "Qo'shiq",
+    getInputPath: async () => session.currentAudioPath || session.sourcePath,
     buildKeyboard: (chosen) => buildSongVersionKeyboard(session.token, 'sng', { excludeId: chosen }),
   });
 }
@@ -7906,11 +8016,7 @@ async function handleInstagramMediaLink(chatId, url, msg = null) {
   let dir = '';
   const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
-    progress = await sendMessage(
-      chatId,
-      "🔎 Havolani ko'rib chiqyapman... videoni olib, musiqasini qidiraman, bir oz sabr qil 🙈",
-      replyOpts,
-    );
+    progress = await sendMessage(chatId, "Havolani ko'rib chiqyapman... bir soniya 👀", replyOpts);
     dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'legend-media-'));
     const info = await fetchMediaInfo(url);
     const heights = availableVideoHeights(info);
@@ -7919,47 +8025,36 @@ async function handleInstagramMediaLink(chatId, url, msg = null) {
       e.code = 'NO_VIDEO';
       throw e;
     }
-    const audioPath = await downloadAudioSource(info, { outDir: dir });
-    if (!info.duration) {
-      info.duration = await probeDurationSec(audioPath).catch(() => 0);
-    }
-    let songResult = { status: 'no_match' };
-    try {
-      const wav = await decodeMediaFileToWav(audioPath);
-      songResult = await recognizeSongBuffer(wav);
-    } catch (err) {
-      console.error('Instagram audio/Shazam xatosi:', redactSecrets(err?.message || err));
-      songResult = { status: 'error' };
-    }
-    const track = songResult.status === 'match' ? songResult.track : null;
-    let similar = [];
-    if (track) {
-      try {
-        similar = await findSimilarSongs(track, { limit: 5 });
-      } catch (err) {
-        console.error("O'xshash musiqa qidirish xatosi:", redactSecrets(err?.message || err));
-      }
-    }
     const session = createMediaSession({
       chatId,
       url,
       info,
       dir,
-      audioPath,
-      track,
-      similar,
-      songStatus: songResult.status,
+      audioPath: '',
+      track: null,
+      similar: [],
+      songStatus: '',
+      resultAudioPath: '',
+      currentAudioPath: '',
     });
-    const view = buildInstagramResultView(session);
+    dir = ''; // endi papka sessiyaga tegishli
+    const view = buildInstagramChoiceView({ token: session.token, info });
     if (progress?.message_id) {
       try {
-        await bot.deleteMessage(chatId, progress.message_id);
+        await bot.editMessageText(view.text, {
+          chat_id: chatId,
+          message_id: progress.message_id,
+          parse_mode: 'HTML',
+          reply_markup: { inline_keyboard: view.keyboard },
+        });
+        progress = null;
       } catch {
-        // xabar eskirgan bo'lishi mumkin
+        // tahrirlab bo'lmasa yangi xabar yuboramiz
       }
-      progress = null;
     }
-    await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+    if (progress) {
+      await sendWithMenu(chatId, view.text, { reply_markup: { inline_keyboard: view.keyboard } });
+    }
   } catch (err) {
     console.error('Instagram havola xatosi:', redactSecrets(err?.message || err));
     if (dir) removeDirSafe(dir);
@@ -7982,123 +8077,161 @@ async function handleInstagramMediaLink(chatId, url, msg = null) {
   }
 }
 
-async function handleSimilarSampleCallback(chatId, query, session, indexRaw) {
-  const idx = Number(indexRaw);
-  const item = Number.isInteger(idx) && idx >= 0 ? session.similar?.[idx] : null;
-  if (!item || !item.previewUrl) {
-    await safeAnswerCallback(query, "⌛ Namuna topilmadi yoki eskirib qolgan. Havolani qaytadan yuborib ko'r 🙂", true);
+async function handleInstagramMusicChoice(chatId, query, session) {
+  if (session.musicBusy) {
+    await safeAnswerCallback(query, 'Hozir qidiryapman, bir oz sabr qil 🙂', true);
     return;
   }
-  await safeAnswerCallback(query, `🎧 ${idx + 1}-namunani yuboryapman...`);
-  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
-  try {
-    const audio = await fetchPreviewAudio(item.previewUrl);
-    const ext = previewAudioExtension(item);
-    const caption = [
-      `🎧 <b>${idx + 1}-namuna</b> · o'xshashlik <b>${item.score}%</b>`,
-      `🎵 <b>${escapeHtml(item.title)}</b>${item.artist ? ` — ${escapeHtml(item.artist)}` : ''}`,
-      "<i>30 soniyalik parcha — eshitib ko'r 😊</i>",
-    ].join('\n');
-    stopTyping();
-    await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
-    await bot.sendAudio(
-      chatId,
-      audio,
-      {
-        caption: caption.slice(0, 1024),
-        title: item.title,
-        performer: item.artist || undefined,
-        parse_mode: 'HTML',
-      },
-      {
-        filename: `${makeSafeFileName(item.title, 'namuna')}.${ext}`,
-        contentType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
-      },
-    );
-  } catch (err) {
-    console.error('Namuna yuborish xatosi:', redactSecrets(err?.message || err));
-    await sendMessage(chatId, "😕 Namunani yuborib bo'lmadi... bir oz kutib qayta urinib ko'r.");
-  } finally {
-    stopTyping();
-  }
-}
-
-async function handleCutSongCallback(chatId, query, session) {
-  if (session.cutting) {
-    await safeAnswerCallback(query, "⏳ Qo'shiq allaqachon kesilmoqda... bir oz kutib tur 🙂", true);
-    return;
-  }
-  session.cutting = true;
-  await safeAnswerCallback(query, "✂️ Qo'shiqni ajratib olyapman...");
+  session.musicBusy = true;
+  await safeAnswerCallback(query, '🎧 Musiqasini qidiryapman...');
   let progress = null;
-  let outPath = '';
+  let stopUpdates = () => {};
   const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
-    progress = await sendMessage(
-      chatId,
-      "✂️ Videodan qo'shiqni ajratib olyapman... bir oz kutib tur, tayyor bo'lishi bilan yuboraman 🎶",
-    );
+    progress = await sendMessage(chatId, "🎧 Musiqasini qidiryapman... bir oz kutib tur 🙈");
+    stopUpdates = startProgressUpdates(chatId, progress?.message_id, humanWaitUpdates('music'));
     let audioPath = session.audioPath && fs.existsSync(session.audioPath) ? session.audioPath : '';
     if (!audioPath) {
       audioPath = await downloadAudioSource(session.info, { outDir: session.dir });
       session.audioPath = audioPath;
     }
+    if (!session.info.duration) {
+      session.info.duration = await probeDurationSec(audioPath).catch(() => 0);
+    }
+    let songResult = { status: 'no_match' };
+    try {
+      const wav = await decodeMediaFileToWav(audioPath);
+      songResult = await recognizeSongBuffer(wav);
+    } catch (err) {
+      console.error('Instagram audio/Shazam xatosi:', redactSecrets(err?.message || err));
+      songResult = { status: 'error' };
+    }
+    const track = songResult.status === 'match' ? songResult.track : null;
+    let similar = [];
+    if (track) {
+      try {
+        similar = (await findSimilarSongs(track, { limit: 3 })).slice(0, 2);
+      } catch (err) {
+        console.error("O'xshash musiqa qidirish xatosi:", redactSecrets(err?.message || err));
+      }
+    }
     if (!fs.existsSync(session.dir)) await fs.promises.mkdir(session.dir, { recursive: true });
-    outPath = path.join(session.dir, `song-${Date.now()}.mp3`);
-    const title = session.track?.title || session.info.title || "Videodagi qo'shiq";
-    const artist = session.track?.artist || session.info.uploader || '';
-    await extractMp3FromFile(audioPath, outPath, {
-      title,
-      artist,
-      album: session.track?.album || '',
+    if (!session.resultAudioPath || !fs.existsSync(session.resultAudioPath)) {
+      const outPath = path.join(session.dir, `full-${Date.now()}.mp3`);
+      const srcTitle = track?.title || session.info.title || "Videodagi qo'shiq";
+      const srcArtist = track?.artist || session.info.uploader || '';
+      await extractMp3FromFile(audioPath, outPath, {
+        title: srcTitle,
+        artist: srcArtist,
+        album: track?.album || '',
+      });
+      const st = await fs.promises.stat(outPath);
+      if (!st.size) throw new Error("Musiqa fayli bo'sh chiqdi");
+      if (st.size > MAX_TELEGRAM_AUDIO_BYTES) {
+        const e = new Error('Fayl juda katta');
+        e.code = 'FILE_TOO_LARGE';
+        throw e;
+      }
+      session.resultAudioPath = outPath;
+      session.currentAudioPath = '';
+    }
+    session.track = track;
+    session.songStatus = songResult.status;
+    session.similar = similar;
+
+    stopUpdates();
+    stopUpdates = () => {};
+    const summary = buildInstagramMusicSummaryView({
+      track,
+      similar,
+      songStatus: songResult.status,
     });
-    const st = await fs.promises.stat(outPath);
-    if (st.size > MAX_TELEGRAM_AUDIO_BYTES) {
-      const e = new Error('Fayl juda katta');
-      e.code = 'FILE_TOO_LARGE';
-      throw e;
+    let summaryEdited = false;
+    if (progress?.message_id) {
+      try {
+        await bot.editMessageText(summary.text, {
+          chat_id: chatId,
+          message_id: progress.message_id,
+          parse_mode: 'HTML',
+        });
+        summaryEdited = true;
+        progress = null;
+      } catch {
+        // tahrirlab bo'lmasa yangi xabar yuboramiz
+      }
     }
-    const dur = session.info.duration || (await probeDurationSec(outPath).catch(() => 0));
+    if (summaryEdited) {
+      progress = null;
+    } else {
+      await sendMessage(chatId, summary.text);
+      progress = null;
+    }
+
+    // 1️⃣ To'liq musiqa + tagida versiya tugmalari (Bass / 8D / Slowed / Nightcore)
     stopTyping();
+    const title = track?.title || session.info.title || "Videodagi qo'shiq";
+    const artist = track?.artist || session.info.uploader || '';
+    const dur = session.info.duration || (await probeDurationSec(session.resultAudioPath).catch(() => 0));
     await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
-    const captionLines = ["✂️ <b>Mana, qo'shiq tayyor!</b>"];
-    if (session.track?.title) {
-      captionLines.push(
-        `🎵 <b>${escapeHtml(clipCaption(session.track.title, 80))}</b>${artist ? ` — ${escapeHtml(clipCaption(artist, 60))}` : ''}`,
-      );
-    } else if (title) {
-      captionLines.push(`🎵 ${escapeHtml(clipCaption(title, 80))}${artist ? ` — ${escapeHtml(clipCaption(artist, 60))}` : ''}`);
-    }
-    const sent = await bot.sendAudio(
+    const versionKeyboard = buildSongVersionKeyboard(session.token, 'mus');
+    const fullCaption = formatInstagramFullSongCaption({ track, title, artist });
+    const sentFull = await bot.sendAudio(
       chatId,
-      outPath,
+      session.resultAudioPath,
       {
-        caption: captionLines.join('\n').slice(0, 1024),
-        title: title.slice(0, 200),
-        performer: artist ? artist.slice(0, 200) : undefined,
+        caption: fullCaption.slice(0, 1024),
+        title: String(title).slice(0, 200),
+        performer: artist ? String(artist).slice(0, 200) : undefined,
         duration: dur ? Math.round(dur) : undefined,
         parse_mode: 'HTML',
+        ...(versionKeyboard.length
+          ? { reply_markup: { inline_keyboard: toInlineRows(versionKeyboard, 2) } }
+          : {}),
       },
       {
-        filename: `${makeSafeFileName(session.track?.title || title, 'qoshiq')}.mp3`,
+        filename: `${makeSafeFileName(track?.title || title, 'qoshiq')}.mp3`,
         contentType: 'audio/mpeg',
       },
     );
-    if (!sent) throw new Error('Audio yuborilmadi');
-    if (progress?.message_id) {
+    if (!sentFull) throw new Error('Audio yuborilmadi');
+
+    // 2️⃣ va 3️⃣ — o'xshash qo'shiqlar (foizsiz, 30 soniyalik namuna)
+    for (let i = 0; i < similar.length; i += 1) {
+      const item = similar[i];
       try {
-        await bot.deleteMessage(chatId, progress.message_id);
-      } catch {
-        // eskirgan xabar
+        const audio = await fetchPreviewAudio(item.previewUrl);
+        const ext = previewAudioExtension(item);
+        await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
+        await bot.sendAudio(
+          chatId,
+          audio,
+          {
+            caption: formatInstagramSimilarCaption(i, item).slice(0, 1024),
+            title: item.title,
+            performer: item.artist || undefined,
+            parse_mode: 'HTML',
+          },
+          {
+            filename: `${makeSafeFileName(item.title, 'oxshash')}.${ext}`,
+            contentType: ext === 'm4a' ? 'audio/mp4' : 'audio/mpeg',
+          },
+        );
+      } catch (err) {
+        console.error(
+          "O'xshash qo'shiq namunasini yuborish xatosi:",
+          redactSecrets(err?.message || err),
+        );
       }
-      progress = null;
     }
   } catch (err) {
-    console.error("Videodan qo'shiq kesish xatosi:", redactSecrets(err?.message || err));
+    console.error('Instagram musiqa xatosi:', redactSecrets(err?.message || err));
+    const raw = `${err?.code || ''} ${err?.message || ''}`.toLowerCase();
     const hint =
       err?.code === 'FILE_TOO_LARGE'
-        ? describeMediaError(err)
-        : "😕 Qo'shiqni tayyorlab bo'lmadi... bir oz kutib qayta urinib ko'r.";
+        ? "😕 Bu musiqa 50 MB dan katta chiqdi... qisqaroq video bilan urinib ko'r 🙂"
+        : /instagram|login|checkpoint|cookie|rate.?limit|429|401|403|private|unavailable|not found|404|vaqt tugadi|timeout|etimedout/.test(raw)
+          ? describeMediaError(err)
+          : "😕 Musiqani tayyorlab bo'lmadi... bir oz kutib qayta urinib ko'r 🙂";
     if (progress?.message_id) {
       try {
         await bot.editMessageText(hint, {
@@ -8113,9 +8246,9 @@ async function handleCutSongCallback(chatId, query, session) {
       await sendMessage(chatId, hint);
     }
   } finally {
+    stopUpdates();
     stopTyping();
-    session.cutting = false;
-    if (outPath) fs.promises.rm(outPath, { force: true }).catch(() => {});
+    session.musicBusy = false;
   }
 }
 
@@ -8135,30 +8268,31 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
     return;
   }
   if (session.busy) {
-    await safeAnswerCallback(query, '⏳ Avvalgi video hali tayyorlanmoqda, bir oz kutib tur 🙂', true);
+    await safeAnswerCallback(query, "⏳ Avvalgi video hali chiqmayapti, bir oz kutib tur 🙂", true);
     return;
   }
   session.busy = true;
-  await safeAnswerCallback(query, `⏳ ${height}p qilib tayyorlayapman...`);
+  await safeAnswerCallback(query, `🎬 ${height}p qilib tayyorlayapman, hoziroq bo'ladi 😊`);
   let progress = null;
+  let stopUpdates = () => {};
   const outDir = path.join(session.dir, `v-${height}-${Date.now()}`);
   const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
-    progress = await sendMessage(
-      chatId,
-      `🎬 ${height}p qilib tayyorlayapman... bir oz kutib tur, hozir bo'ladi ✨`,
-    );
+    progress = await sendMessage(chatId, `🎬 ${height}p qilib tayyorlayapman, hoziroq bo'ladi 😊`);
+    stopUpdates = startProgressUpdates(chatId, progress?.message_id, humanWaitUpdates('video'));
     const result = await prepareVideoAtQuality(session.info, height, {
       outDir,
       duration: session.info.duration,
     });
+    stopUpdates();
+    stopUpdates = () => {};
     const dur = session.info.duration || (await probeDurationSec(result.filePath).catch(() => 0));
     const sourceTitle = session.info.title || 'Instagram video';
     stopTyping();
     await bot.sendChatAction(chatId, 'upload_video').catch(() => {});
     const captionLines = [`🎬 <b>${escapeHtml(clipCaption(sourceTitle, 80))}</b>`];
     if (session.info.uploader) captionLines.push(`👤 ${escapeHtml(clipCaption(session.info.uploader, 60))}`);
-    captionLines.push(`📹 ${height}p — mana, tayyor! 😍`);
+    captionLines.push(`😍 Mana, ${height}p tayyor!`);
     if (session.track?.title) {
       captionLines.push(
         `🎵 ${escapeHtml(clipCaption(session.track.title, 70))} — ${escapeHtml(clipCaption(session.track.artist || '', 50))}`,
@@ -8194,7 +8328,7 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
     const hint =
       err?.code === 'QUALITY_UNAVAILABLE' || err?.code === 'FILE_TOO_LARGE'
         ? describeMediaError(err)
-        : "😕 Videoni tayyorlab bo'lmadi... bir oz kutib yoki boshqa sifat tanlab qayta urinib ko'r.";
+        : "😕 Videoni tayyorlab bo'lmadi... bir oz kutib yoki boshqa sifat tanlab qayta urinib ko'r 🙂";
     if (progress?.message_id) {
       try {
         await bot.editMessageText(hint, {
@@ -8209,6 +8343,7 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
       await sendMessage(chatId, hint);
     }
   } finally {
+    stopUpdates();
     stopTyping();
     session.busy = false;
     removeDirSafe(outDir);
@@ -8218,8 +8353,11 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
 async function handleMediaVersionCallback(chatId, query, session, versionId) {
   await sendSongVersionAudio(chatId, query, session, versionId, {
     context: 'instagram',
-    fallbackTitle: session.info?.title || "Videodagi qo'shiq",
+    fallbackTitle: session.track?.title || session.info?.title || "Videodagi qo'shiq",
     getInputPath: async () => {
+      // 1) oldin tayyorlangan oxirgi natija (masalan Slowed), 2) to'liq musiqa, 3) video audiosi
+      if (session.currentAudioPath && fs.existsSync(session.currentAudioPath)) return session.currentAudioPath;
+      if (session.resultAudioPath && fs.existsSync(session.resultAudioPath)) return session.resultAudioPath;
       if (session.audioPath && fs.existsSync(session.audioPath)) return session.audioPath;
       const p = await downloadAudioSource(session.info, { outDir: session.dir });
       session.audioPath = p;
@@ -8242,12 +8380,13 @@ async function handleMediaCallback(chatId, query, data) {
     );
     return;
   }
-  if (action === 's') {
-    await handleSimilarSampleCallback(chatId, query, session, parts[3]);
+  if (action === 'music') {
+    await handleInstagramMusicChoice(chatId, query, session);
     return;
   }
-  if (action === 'cut') {
-    await handleCutSongCallback(chatId, query, session);
+  if (action === 'video') {
+    await safeAnswerCallback(query);
+    await editOrSendCallback(chatId, query, buildInstagramQualityView({ token: session.token }));
     return;
   }
   if (action === 'ver') {
@@ -8354,8 +8493,9 @@ export function buildHelpText() {
     "• Ovoz yoki audio yuboring — qo'shiq topiladi; Bass/8D/Slowed/Nightcore ham tayyorlanadi",
     '',
     "🎬 <b>INSTAGRAM HAVOLA, MUSIQA VA VIDEO</b>",
-    "• Instagram Reel/Post havolasi — qo'shiq aniqlanadi, o'xshash 5 namuna foiz bilan chiqadi",
-    "• 1–5 tugma — namuna · 🎧 Bass/8D/Slowed/Nightcore · ✂️ MP3 · 📹 480/720/1080/1440p video",
+    "• Instagram havola — so'raladi: 🎵 Musiqa yoki 🎬 Video",
+    "• Musiqa: 1) to'liq, 2–3) o'xshashlari (foizsiz); tagida Bass/8D/Slowed/Nightcore",
+    "• Video: 📹 480/720/1080/1440p; versiya tugmasi oxirgi natijaga ham qo'llanadi",
     '',
     "🎂 <b>TUG'ILGAN KUNLAR</b>",
     '• <code>/tugilgan Ali 25.12</code> · <code>/tugilganlar</code> · <code>/tugilgan_ochir N</code>',

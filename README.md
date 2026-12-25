@@ -27,9 +27,11 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   «yozmoqda...» indikatori ko'rinadi, javob 2–3 ta qisqa xabarga bo'linib, birinchisi
   savolingizga reply qilib yuboriladi. «Yozmoqda...» holati uzoq ishlarda ham (AI javobi,
   ovozni matnga o'girish, qo'shiqni aniqlash, Instagram/media tayyorlash) har ~4 soniyada
-  yangilanib turadi. Telegram'ning «bot» belgisi platforma tomonidan majburiy qo'yiladi va
-  uni olib tashlab bo'lmaydi; faqat yozish holati odamnikidek ko'rsatiladi. Pastki menyu
-  tugmalari avvalgidek qoladi.
+  yangilanib turadi. Kutish cho'zilib ketsa, xabar odamdek yangilanadi: «yana ozgina qoldi»,
+  «internetim qotib qoldi shekilli... uzur», «internetim sekinligi uchun uzur...».
+  Telegram'ning «bot» belgisi platforma tomonidan majburiy qo'yiladi va uni olib tashlab
+  bo'lmaydi; faqat yozish holati odamnikidek ko'rsatiladi. Pastki menyu tugmalari
+  avvalgidek qoladi.
 - AI o'zini **18 yoshli quvnoq qiz yordamchi** sifatida tanishtiradi: iliq, nafis, jonli va
   ba'zan anime qizlaridek xushchaqchaq ohangda, lekin sun'iy bo'lmagan tabiiy uslubda. Uslub
   samimiy va tirik odamdek: qisqa tabiiy jumlalar, sizning uslubingizga (sen/siz, qisqa/uzun)
@@ -188,41 +190,44 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
 - Natija: qo'shiq nomi, artist, albom, yil, janr — tabiiy qiz ohangida («Topdim!»).
   Moslik topilmasa 5–10 soniyalik tiniqroq parcha yuborish tavsiya etiladi; tarmoq xatosida
   qayta urinish taklif etiladi. Bot qulab tushmaydi (xato ushlanadi va redakt qilinadi).
-- Moslik topilgach, natija ostida **4 ta versiya tugmasi** chiqadi: `🔊 Bass`, `🎧 8D`,
-  `🐢 Slowed`, `⚡ Nightcore`. Bosilganda manba audiodan ffmpeg orqali yangi MP3 tayyorlanib,
-  tabiiy izoh va qolgan versiya tugmalari bilan yuboriladi (8D quloqchin uchun, Bass kuchli
-  bas, Slowed + reverb sekin, Nightcore tezroq). Versiyalar tugmasi Instagram natijasida ham
-  mavjud; sessiya 1 soat amal qiladi.
+- Moslik topilgach, natija ostida **4 ta versiya tugmasi** (2 tadan qatorga) chiqadi:
+  `🔊 Bass`, `🎧 8D`, `🐢 Slowed`, `⚡ Nightcore`. Bosilganda manba audiodan ffmpeg orqali
+  yangi MP3 tayyorlanib, tabiiy izoh va qolgan versiya tugmalari bilan yuboriladi (8D
+  quloqchin uchun, Bass kuchli bas, Slowed + reverb sekin, Nightcore tezroq). Sessiya 1 soat
+  amal qiladi. Instagram musiqasida ham xuddi shu tugmalar bor va keyingi versiya **oxirgi
+  natijaga** qo'llanadi (Slowed'dan keyin Bass — Slowed musiqaning bassli varianti).
 - Tanilgan qo'shiqning manba audiosi **doimiy saqlanmaydi**: versiyalar tayyorlash uchun
   vaqtinchalik papkada 1 soatgacha (jami 40 ta sessiyagacha) saqlanadi, so'ng avtomatik
   o'chiriladi; Shazam xizmatiga faqat aniqlash uchun yuboriladi.
   **Parol/seyf/admin rejimlarida** ovozli xabar va audio qabul qilinmaydi — bu
   bosqichlarda ma'lumot faqat matn ko'rinishida kiritiladi.
 
-## 📹 Instagram havola, o'xshash musiqa va video sifatlari
+## 📹 Instagram havola, musiqa va video
 
 - Instagram Reel/Post havolasi (masalan `https://www.instagram.com/reel/...`) yuborilsa,
-  bot videoni **yt-dlp** orqali tekshiradi, audiosini yuklab oladi va Shazam orqali
-  qo'shiqni aniqlaydi. Public postlar uchun login/cookie talab qilinmaydi.
-- Aniqlangan qo'shiqqa **o'xshash 5 ta musiqa namunasi** (Deezer, zaxira — iTunes)
-  o'xshashlik foizi bilan chiqadi (masalan `1. 94% — Starboy — The Weeknd`).
-  Foiz bir xil artist (91–99%) va o'xshash artistlarga (76–92%) qarab hisoblanadi.
-- Natija xabarida **6 ta asosiy tugma**: `1) 94%` … `5) 82%` (har biri 30 soniyalik
-  MP3/M4A namunasini yuboradi) va `✂️ Qo'shiqni kesib ber` (videodan to'liq qo'shiqni
-  ajratib, balandlikni tekislab 192 kbps MP3 qilib yuboradi).
-- Ularning tagida **4 ta versiya tugmasi**: `🔊 Bass`, `🎧 8D`, `🐢 Slowed`, `⚡ Nightcore` —
-  videodagi musiqadan mos versiya tayyorlanib yuboriladi.
-- Eng tagida **4 ta sifat tugmasi**: `📹 480p`, `📹 720p`, `📹 1080p`, `📹 1440p`.
-  Video tanlangan sifatda H.264/AAC MP4 qilib yuboriladi:
+  bot videoni **yt-dlp** orqali tekshiradi (public postlar uchun login/cookie kerak emas) va
+  odamdek so'raydi: **🎵 Musiqa** yoki **🎬 Video** — birinchi xabarda jami 2 ta tugma.
+- **🎵 Musiqa** tanlansa: audio yuklab olinadi, Shazam orqali qo'shiq aniqlanadi va Deezer
+  (zaxira — iTunes) dan eng yaqin 2 ta o'xshash qo'shiq olinadi. Natija: **1️⃣ videodagi
+  musiqa to'liq holda** (192 kbps MP3, balandlik tekislangan), so'ng **2️⃣ va 3️⃣ o'xshash
+  qo'shiqlar** (30 soniyalik parcha). Foiz ko'rsatilmaydi.
+- To'liq musiqa ostida **4 ta versiya tugmasi** (2 tadan qatorga): `🔊 Bass`, `🎧 8D`,
+  `🐢 Slowed`, `⚡ Nightcore`. Bosilganda ffmpeg orqali yangi MP3 tayyorlanib yuboriladi;
+  tugmalar qolgan versiyalar bilan yangilanadi. Keyingi versiya **oxirgi natijaga**
+  qo'llanadi: masalan avval Slowed, keyin Bass bosilsa — Slowed qilingan musiqaning bassli
+  varianti yuboriladi. Qo'shiq aniqlanmasa ham to'liq musiqa va versiya tugmalari beriladi.
+- **🎬 Video** tanlansa: faqat **4 ta sifat tugmasi** chiqadi — `📹 480p`, `📹 720p`,
+  `📹 1080p`, `📹 1440p`. Video tanlangan sifatda H.264/AAC MP4 qilib yuboriladi:
   - aynan shu sifat mavjud bo'lsa — eng yuqori bitrate'li oqim olinadi;
   - pastroq sifat so'ralsa — undan yuqori eng yaqin oqim ffmpeg bilan kichraytiriladi
     (masalan 720p manbadan 480p);
   - manbada undan yuqori sifat bo'lmasa — «bunday sifat yo'q» deb mavjudlari aytiladi;
   - hajm 45 MB dan oshsa, bitrate cheklanadi; baribir sig'masa pastroq sifat taklif etiladi.
-- Qo'shiq aniqlanmasa ham kesish, versiya va video sifat tugmalari ko'rinadi. Tugmalar 1 soat
-  amal qiladi (video fayllari vaqtinchalik papkada, keyin o'chiriladi).
-- Jarayon davomida «yozmoqda...» holati ko'rinadi, tayyor xabarlar va izohlar 18 yoshli qiz
-  ohangida yoziladi («Havolani ko'rib chiqyapman...», «Mana, qo'shiq tayyor!»).
+- Jarayon davomida «yozmoqda...» holati ko'rinadi, izohlar 18 yoshli qiz ohangida yoziladi
+  («Havolani ko'rib chiqyapman...», «Mana, videodagi musiqa to'liq holda!»). Kutilish
+  cho'zilsa, xabar odamdek yangilanadi («yana ozgina qoldi», «internetim qotib qoldi
+  shekilli... uzur», «internetim sekinligi uchun uzur...»).
+- Tugmalar 1 soat amal qiladi (video va audio fayllar vaqtinchalik papkada, keyin o'chiriladi).
 - **yt-dlp** npm'ga bog'liq emas: `YTDLP_PATH` berilmasa, bot ishga tushganda GitHub'dan
   mos binary'ni (`yt-dlp_linux` / `yt-dlp_macos` / `yt-dlp.exe`) fonda yuklab, keshga
   saqlaydi (`YTDLP_CACHE_DIR`, standart `os.tmpdir()/legend-bin`). `ffmpeg-static` ishlatiladi.
@@ -540,6 +545,7 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Muddatlar: `/muddat [Nomi sana]` (ixtiyoriy `... N kun oldin`), `/muddatlar`, `/muddat_ochir N`
 - Valyuta: `/kurs`, `/kurs 100$`, `/kurs 500000 so'm`
 - Qo'shiq: audio fayl yuboring yoki ovozli xabarda «qo'shiqni top» deng; topilgach Bass/8D/Slowed/Nightcore versiyalarini tugma bilan tanlang
+- Instagram: havola yuboring → `🎵 Musiqa` (1️⃣ to'liq musiqa + 2️⃣–3️⃣ o'xshashlari, foizsiz; tagida Bass/8D/Slowed/Nightcore) yoki `🎬 Video` (480/720/1080/1440p)
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
 - Kundalik: `/kundalik [matn]`, `/kundaliklar`, `/kundalik_ochir N` (eski `/note`, `/notes`, `/delnote` ham ishlaydi)
 - Eslatmalar: `/reminder [matn]`, `/reminders` (takrorlanuvchi eslatmalar uchun «har kuni / har hafta / har N kunda / har oyning N-sanasida»)

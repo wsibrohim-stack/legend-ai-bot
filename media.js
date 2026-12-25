@@ -4,8 +4,12 @@
  * - Instagram Reel/Post havolasini aniqlash (faqat foydalanuvchi yuborganda ishlaydi)
  * - yt-dlp orqali video ma'lumoti va audio/video yuklab olish
  *   (yt-dlp nusxasi topilmasa, kerak bo'lganda o'zi yuklab oladi)
- * - Deezer orqali o'xshash qo'shiqlar (o'xshashlik foizi + 30 soniyalik namunalar)
- * - ffmpeg orqali videodan tayyor MP3 va tanlangan sifatda (480/720/1080/1440p) MP4
+ * - Deezer orqali o'xshash qo'shiqlar (foizsiz, eng yaqin 2 tasi + 30 soniyalik namunalar)
+ * - ffmpeg orqali videodan to'liq MP3, Bass/8D/Slowed/Nightcore versiyalari va tanlangan
+ *   sifatda (480/720/1080/1440p) MP4
+ *
+ * Instagram oqimi: havola -> «Musiqa yoki Video?» -> musiqa bo'lsa 1) to'liq musiqa,
+ * 2–3) o'xshashlari; video bo'lsa sifat tanlanadi. Har qadamda kam tugma.
  */
 
 import fs from 'node:fs';
@@ -573,9 +577,9 @@ export const SONG_VERSIONS = [
     name: 'Bass kuchaytirilgan',
     filter: 'bass=g=12:f=90:t=q:w=0.7,volume=1.1,alimiter=limit=0.95',
     tempo: 1,
-    progress: "🔊 Bass versiyani tayyorlayapman... bir oz kutib tur ✨",
+    progress: "🔊 Bassni kuchaytiryapman... bir oz kutib tur ✨",
     caption:
-      "🔊 <b>Bass versiya tayyor!</b>\nBassni biroz bo'rtdirib berdim 😌 eshitib ko'r, yoqmasa boshqasini ham qilib beraman!",
+      "🔊 <b>Bassni biroz kuchliroq qilib berdim</b> — eshitib ko'r 😌 yoqmasa, boshqasini ham tayyorlab beraman!",
   },
   {
     id: '8d',
@@ -585,7 +589,7 @@ export const SONG_VERSIONS = [
     tempo: 1,
     progress: "🎧 8D qilib tayyorlayapman... quloqchinni tayyorlab qo'y 😍",
     caption:
-      "🎧 <b>8D versiya tayyor!</b>\nQuloqchin taqib eshit — ovoz atrofingda aylanib yurgandek bo'ladi 😍",
+      "🎧 <b>8D qilib berdim — quloqchin taqib eshit!</b> Ovoz atrofingda aylanib yurgandek bo'ladi 😍",
   },
   {
     id: 'slowed',
@@ -595,7 +599,7 @@ export const SONG_VERSIONS = [
     tempo: 0.85,
     progress: "🐢 Sekinroq versiyani tayyorlayapman... bir oz kutib tur 🌙",
     caption:
-      "🐢 <b>Slowed + reverb tayyor!</b>\nSekinroq, xayoliy kayfiyatda... kechki payt choy bilan eshitishga zo'r 🌙",
+      "🐢 <b>Slowed + reverb qilib berdim...</b> sekinroq va xayoliy chiqdi, kechki payt choy bilan eshitishga zo'r 🌙",
   },
   {
     id: 'nightcore',
@@ -605,7 +609,7 @@ export const SONG_VERSIONS = [
     tempo: 1.25,
     progress: "⚡ Nightcore qilyapman... tez bo'ladi, kuting 😄",
     caption:
-      "⚡ <b>Nightcore tayyor!</b>\nTezroq va sho'xroq chiqdi, kayfiyatni darhol ko'taradi 😄",
+      "⚡ <b>Nightcore qilib berdim!</b> Tezroq va sho'xroq bo'ldi, kayfiyatni darhol ko'taradi 😄",
   },
 ];
 
@@ -1064,77 +1068,77 @@ export function formatDurationUz(totalSec) {
 }
 
 /**
- * Instagram video tahlili natijasi: matn + inline tugmalar.
- * Tugmalar: 5 ta namuna (foiz bilan) + «qo'shiqni kesib ber» = 6 ta asosiy tugma,
- * tagida video sifatlari: 480p, 720p, 1080p, 1440p.
+ * Instagram havolasi uchun birinchi savol: musiqa yoki video?
+ * Faqat 2 ta tugma: 🎵 Musiqa / 🎬 Video.
  */
-export function buildInstagramResultView({ token, info = {}, track = null, similar = [], songStatus = '' } = {}) {
-  const lines = ['🎬 <b>Instagram videosi</b>'];
+export function buildInstagramChoiceView({ token, info = {} } = {}) {
+  const lines = ['🎬 <b>Mana bu video!</b>'];
   const uploader = clipText(info.uploader || '', 60);
   if (uploader) lines.push(`👤 ${escapeHtmlText(uploader)}`);
   const title = String(info.title || '').trim();
-  if (title && !/^video by\b/i.test(title)) lines.push(`📝 ${escapeHtmlText(clipText(title, 100))}`);
-  if (info.description) lines.push(`💬 ${escapeHtmlText(clipText(info.description, 140))}`);
+  if (title && !/^video by\b/i.test(title)) {
+    lines.push(`📝 ${escapeHtmlText(clipText(title, 100))}`);
+  }
   const durLabel = formatDurationUz(info.duration);
   if (durLabel) lines.push(`⏱ ${durLabel}`);
+  lines.push('', "Nima qilib beray — musiqasini topib beraymi yoki videoni o'zini tayyorlaymi? 😊");
+  return {
+    text: lines.join('\n'),
+    keyboard: [
+      [
+        { text: '🎵 Musiqa', callback_data: `mus:music:${token}` },
+        { text: '🎬 Video', callback_data: `mus:video:${token}` },
+      ],
+    ],
+  };
+}
 
-  lines.push('');
-  if (track?.title) {
-    lines.push('🎵 <b>Bu qo\'shiq ekan:</b>');
-    lines.push(`🎧 <b>${escapeHtmlText(clipText(track.title, 90))}</b>`);
-    lines.push(`🎤 ${escapeHtmlText(clipText(track.artist || "Noma'lum", 70))}`);
-    if (track.album) lines.push(`💿 Albom: ${escapeHtmlText(clipText(track.album, 70))}`);
-    if (track.year) lines.push(`📅 Yil: ${escapeHtmlText(clipText(track.year, 20))}`);
-    if (track.genre) lines.push(`🎼 Janr: ${escapeHtmlText(clipText(track.genre, 50))}`);
-  } else if (songStatus === 'error') {
-    lines.push('😕 Qo\'shiqni aniqlashda xatolik chiqdi, lekin xijolat bo\'lma — videodan musiqani kesib ham beraman 🎶');
-  } else {
-    lines.push('😔 <b>Qo\'shiqni aniqlay olmadim.</b>');
-    lines.push('Xohlasang, videodan musiqani kesib beraman yoki videoni o\'zini yuklab beraman 🎬');
-  }
-
-  if (track?.title && similar.length) {
-    lines.push('');
-    lines.push('✨ <b>O\'xshash qo\'shiqlar (o\'xshashlik foizi bilan):</b>');
-    similar.forEach((s, i) => {
-      const t = escapeHtmlText(clipText(s.title, 60));
-      const a = escapeHtmlText(clipText(s.artist || "Noma'lum", 45));
-      lines.push(`${i + 1}. <b>${s.score}%</b> — ${t} — ${a}`);
-    });
-    lines.push('');
-    lines.push(
-      '👆 1-5 raqamli tugma — 30 soniyalik namuna. Video kerak bo\'lsa, 480/720/1080/1440p dan tanla 🎬',
-    );
-  } else if (track?.title) {
-    lines.push('');
-    lines.push('😔 O\'xshash qo\'shiq topilmadi, lekin pastdagi tugmalar bilan baribir o\'ynab ko\'rish mumkin 😊');
-  }
-
-  const keyboard = [];
-  if (similar.length) {
-    keyboard.push(
-      similar.map((s, i) => ({
-        text: `${i + 1}) ${s.score}%`,
-        callback_data: `mus:s:${token}:${i}`,
+/** Video sifati tanlovi: faqat 4 ta sifat tugmasi. */
+export function buildInstagramQualityView({ token } = {}) {
+  return {
+    text: '🎬 Qaysi sifatda tayyorlay? Birini tanla 👇',
+    keyboard: [
+      MEDIA_QUALITIES.map((h) => ({
+        text: `📹 ${h}p`,
+        callback_data: `mus:vid:${token}:${h}`,
       })),
+    ],
+  };
+}
+
+/**
+ * Musiqa topilgandan keyingi qisqa ro'yxat (foizsiz):
+ * 1️⃣ to'liq musiqa pastda, 2️⃣–3️⃣ o'xshash qo'shiqlar.
+ */
+export function buildInstagramMusicSummaryView({ track = null, similar = [], songStatus = '' } = {}) {
+  const lines = [];
+  const title = String(track?.title || '').trim();
+  const artist = String(track?.artist || '').trim();
+  if (title) {
+    lines.push("🎵 <b>Topdim!</b> Bu qo'shiq:");
+    lines.push(
+      `🎧 <b>${escapeHtmlText(clipText(title, 90))}</b>${artist ? ` — ${escapeHtmlText(clipText(artist, 70))}` : ''}`,
+    );
+    lines.push('');
+    lines.push("1️⃣ To'liq versiyasi pastda 👇");
+    const nums = ['2️⃣', '3️⃣'];
+    similar.slice(0, 2).forEach((s, i) => {
+      const t = escapeHtmlText(clipText(s.title, 60));
+      const a = s.artist ? ` — ${escapeHtmlText(clipText(s.artist, 45))}` : '';
+      lines.push(`${nums[i]} ${t}${a}`);
+    });
+    if (!similar.length) lines.push("😔 O'xshashini topa olmadim, lekin asl qo'shiq pastda 😊");
+    lines.push('', "😍 Bass, 8D, Slowed yoki Nightcore kerak bo'lsa — musiqaning tagidagi tugmalarni bos 🎶");
+  } else if (songStatus === 'error') {
+    lines.push(
+      "😕 Qo'shiqni aniqlashda xatolik chiqdi... lekin tushkunlikka tushma — videodagi musiqani to'liq kesib berdim, pastda 👇",
+    );
+  } else {
+    lines.push(
+      "😔 Qo'shiqni aniqlay olmadim, lekin videodagi musiqani to'liq kesib berdim — pastda 👇",
     );
   }
-  keyboard.push([
-    { text: '✂️ Qo\'shiqni kesib ber', callback_data: `mus:cut:${token}` },
-  ]);
-  keyboard.push(
-    SONG_VERSIONS.map((v) => ({
-      text: v.button,
-      callback_data: `mus:ver:${token}:${v.id}`,
-    })),
-  );
-  keyboard.push(
-    MEDIA_QUALITIES.map((h) => ({
-      text: `📹 ${h}p`,
-      callback_data: `mus:vid:${token}:${h}`,
-    })),
-  );
-  return { text: lines.join('\n'), keyboard };
+  return { text: lines.join('\n').slice(0, 4096) };
 }
 
 /** Xatoni foydalanuvchiga tushunarli o'zbekcha xabarga aylantiradi. */
