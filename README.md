@@ -1,7 +1,7 @@
 # 🤖 LEGEND AI — @cslegend_ai_bot
 
 Kunlik yordamchi Telegram bot: AI suhbat, ovozli xabarlar, qo'shiqni aniqlash, SST-101 dars jadvali,
-ob-havo, valyuta kursi, vazifalar, yozuvlar, eslatmalar, tug'ilgan kunlar, hujjat/to'lov muddatlari,
+ob-havo, valyuta kursi, vazifalar, kundalik, eslatmalar, tug'ilgan kunlar, hujjat/to'lov muddatlari,
 kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
 
 ## Pastki menyu tugmalari
@@ -9,7 +9,7 @@ kunlik hisobot, kalkulyator, tarjimon, o'yin va boshqalar.
 Kirgandan keyin pastda doimiy tugmalar chiqadi:
 
 - 🌤 Ob-havo · 📋 Vazifalar
-- 📝 Yozuvlar · 📊 Hisobot
+- 📔 Kundalik · 📊 Hisobot
 - 🔑 Parol qo'shish · 🗂 Ma'lumotlarim
 - 🎂 Tug'ilgan kunlar · 🧾 Muddatlar
 - 💱 Valyuta kursi · ❓ Yordam
@@ -18,19 +18,24 @@ Kirgandan keyin pastda doimiy tugmalar chiqadi:
 yo'riqnoma yuboriladi.
 
 Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
-«yozuvlar», «hisobot», «parollar», «ma'lumotlarim», «tug'ilgan kunlar», «muddatlar»,
-«valyuta kursi», «yordam»).
+«kundalik», «hisobot», «parollar», «ma'lumotlarim», «tug'ilgan kunlar», «muddatlar»,
+«valyuta kursi», «yordam»). Eski «yozuvlar» so'zi ham «Kundalik» bo'limini ochadi.
 
 ## 💬 Odamdek muloqot va avtomatik xotira
 
-- AI javoblari endi «🤔 O'ylayapman...» va «🤖 AI javobi:» sarlavhalarisiz keladi: avval
+- AI javoblari «🤔 O'ylayapman...» va «🤖 AI javobi:» sarlavhalarisiz keladi: avval
   «yozmoqda...» indikatori ko'rinadi, javob 2–3 ta qisqa xabarga bo'linib, birinchisi
-  savolingizga reply qilib yuboriladi. Pastki menyu tugmalari avvalgidek qoladi.
-- AI o'zini **qiz yordamchi** sifatida tanishtiradi: iliq, nafis, jonli va ba'zan anime
-  qizlaridek xushchaqchaq ohangda, lekin sun'iy bo'lmagan tabiiy uslubda. Uslub samimiy va
-  tirik odamdek: qisqa tabiiy jumlalar, sizning uslubingizga (sen/siz, qisqa/uzun)
-  moslashadi, ortiqcha ro'yxat va qolip javoblardan qochadi. Ovozli javob ham qiz ovozida
-  (yengil jonli ohang bilan) beriladi.
+  savolingizga reply qilib yuboriladi. «Yozmoqda...» holati uzoq ishlarda ham (AI javobi,
+  ovozni matnga o'girish, qo'shiqni aniqlash, Instagram/media tayyorlash) har ~4 soniyada
+  yangilanib turadi. Telegram'ning «bot» belgisi platforma tomonidan majburiy qo'yiladi va
+  uni olib tashlab bo'lmaydi; faqat yozish holati odamnikidek ko'rsatiladi. Pastki menyu
+  tugmalari avvalgidek qoladi.
+- AI o'zini **18 yoshli quvnoq qiz yordamchi** sifatida tanishtiradi: iliq, nafis, jonli va
+  ba'zan anime qizlaridek xushchaqchaq ohangda, lekin sun'iy bo'lmagan tabiiy uslubda. Uslub
+  samimiy va tirik odamdek: qisqa tabiiy jumlalar, sizning uslubingizga (sen/siz, qisqa/uzun)
+  moslashadi, ortiqcha ro'yxat, qolip javoblar va «X tayyorlanmoqda» kabi robotik gaplardan
+  qochadi. Ovozli javob ham qiz ovozida (yengil jonli ohang bilan) beriladi. Qo'shiqni aniqlash,
+  Instagram video va musiqa tayyorlash xabarlari ham xuddi shu tabiiy qiz ohangida yoziladi.
 - **Avtomatik xotira:** suhbatda siz haqingizdagi barqaror faktlar (ism, shahar, kasb,
   o'qish, oila, qiziqishlar, odatlar, rejalar) AI orqali ajratib olinadi va shifrlangan
   «Ma'lumotlarim» bazasiga o'zingiz qo'shgan ma'lumotlar qatorida saqlanadi. Har suhbatda
@@ -63,19 +68,19 @@ Xuddi shu bo'limlarni matn bilan yozish ham mumkin («ob havo», «vazifalar»,
   - «Bugungi ob-havo qanday?», «ob-havoni aytib bering», «ertaga havo qanday?» → jonli
     ob-havo ma'lumoti yuboriladi;
   - «Vazifa qo'sh: ertaga doktorga borish» → vazifalar ro'yxatiga qo'shiladi;
-  - «Yozib qo'y: ...» yoki «Yozuv qo'sh: ...» → yozuvlarga saqlanadi;
+  - «Kundalikka yoz: ...», «Yozib qo'y: ...» yoki «Yozuv qo'sh: ...» → kundalikka saqlanadi;
   - «Eslatib qo'y, soat 14:30 da dori ichish» → har kuni 14:30 ga eslatma qo'yiladi
     (vaqt aytilmasa, bot soatni so'raydi). Vaqtni so'z bilan ham aytish mumkin:
     «to'qqizda» → 09:00, «o'n to'rt o'ttizda» → 14:30, «kechki sakkizda» → 20:00.
 - Sonlar, vaqtlar va miqdorlar har doim **raqam bilan** yoziladi: «soat to'qqizda» →
   «soat 09:00 da», «uchta vazifa» → «3 ta vazifa», «birinchi» → «1-chi». Bu AI javoblari,
-  «Tushundim» matni, vazifa/yozuv/eslatma matnlarida qo'llanadi.
+  «Tushundim» matni, vazifa/kundalik/eslatma matnlarida qo'llanadi.
 - 🎵 **Qo'shiqni aniqlash:** audio fayl yoki qo'shiq parchasi bo'lgan ovozli xabar yuborilsa,
   bot uni Shazam orqali aniqlaydi va qo'shiq nomi, artisti, albomi, yili va janrini yozadi.
   Ovozli xabarda «qo'shiqni top», «bu qaysi qo'shiq?», «musiqa qanday?» deb aytsangiz ham
   aniqlanadi. Matn topilmasa (masalan, nutq o'rniga musiqa bo'lsa) bot avval qo'shiqni
   aniqlashga urinadi. Batafsil: «🎵 Qo'shiqni aniqlash» bo'limi.
-- Vazifa/yozuv/eslatma kiritish rejimlarida ham ovozli javob beraverasiz (masalan,
+- Vazifa/kundalik/eslatma kiritish rejimlarida ham ovozli javob beraverasiz (masalan,
   «➕ Vazifa qo'shish» bosilgandan keyin ovozda aytasiz). Xavfsizlik uchun parol, seyf
   qiymati, admin paroli va parol generatori faqat matn ko'rinishida ishlaydi.
 - Nutqni aniqlash: `OPENAI_API_KEY` bo'lsa Whisper ishlatiladi (Groq'da standart
@@ -180,10 +185,17 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
   to'g'ridan-to'g'ri yuboriladi. Shazam imzolari orasidan eng yaxshi 3 tasi (o'rtasi,
   birinchisi, oxirgisi) ketma-ket tekshiriladi; barcha wasm imzolari xotiradan
   bo'shatiladi.
-- Natija: qo'shiq nomi, artist, albom, yil, janr. Moslik topilmasa 5–10 soniyalik
-  tiniqroq parcha yuborish tavsiya etiladi; tarmoq xatosida qayta urinish taklif etiladi.
-  Bot qulab tushmaydi (xato ushlanadi va redakt qilinadi).
-- Audio fayl saqlanmaydi; faqat aniqlash uchun Shazam xizmatiga yuboriladi.
+- Natija: qo'shiq nomi, artist, albom, yil, janr — tabiiy qiz ohangida («Topdim!»).
+  Moslik topilmasa 5–10 soniyalik tiniqroq parcha yuborish tavsiya etiladi; tarmoq xatosida
+  qayta urinish taklif etiladi. Bot qulab tushmaydi (xato ushlanadi va redakt qilinadi).
+- Moslik topilgach, natija ostida **4 ta versiya tugmasi** chiqadi: `🔊 Bass`, `🎧 8D`,
+  `🐢 Slowed`, `⚡ Nightcore`. Bosilganda manba audiodan ffmpeg orqali yangi MP3 tayyorlanib,
+  tabiiy izoh va qolgan versiya tugmalari bilan yuboriladi (8D quloqchin uchun, Bass kuchli
+  bas, Slowed + reverb sekin, Nightcore tezroq). Versiyalar tugmasi Instagram natijasida ham
+  mavjud; sessiya 1 soat amal qiladi.
+- Tanilgan qo'shiqning manba audiosi **doimiy saqlanmaydi**: versiyalar tayyorlash uchun
+  vaqtinchalik papkada 1 soatgacha (jami 40 ta sessiyagacha) saqlanadi, so'ng avtomatik
+  o'chiriladi; Shazam xizmatiga faqat aniqlash uchun yuboriladi.
   **Parol/seyf/admin rejimlarida** ovozli xabar va audio qabul qilinmaydi — bu
   bosqichlarda ma'lumot faqat matn ko'rinishida kiritiladi.
 
@@ -196,17 +208,21 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
   o'xshashlik foizi bilan chiqadi (masalan `1. 94% — Starboy — The Weeknd`).
   Foiz bir xil artist (91–99%) va o'xshash artistlarga (76–92%) qarab hisoblanadi.
 - Natija xabarida **6 ta asosiy tugma**: `1) 94%` … `5) 82%` (har biri 30 soniyalik
-  MP3/M4A namunasini yuboradi) va `✂️ Videodan qo'shiqni kesib ber` (videodan to'liq
-  qo'shiqni ajratib, balandlikni tekislab 192 kbps MP3 qilib yuboradi).
-- Ularning tagida **4 ta sifat tugmasi**: `📹 480p`, `📹 720p`, `📹 1080p`, `📹 1440p`.
+  MP3/M4A namunasini yuboradi) va `✂️ Qo'shiqni kesib ber` (videodan to'liq qo'shiqni
+  ajratib, balandlikni tekislab 192 kbps MP3 qilib yuboradi).
+- Ularning tagida **4 ta versiya tugmasi**: `🔊 Bass`, `🎧 8D`, `🐢 Slowed`, `⚡ Nightcore` —
+  videodagi musiqadan mos versiya tayyorlanib yuboriladi.
+- Eng tagida **4 ta sifat tugmasi**: `📹 480p`, `📹 720p`, `📹 1080p`, `📹 1440p`.
   Video tanlangan sifatda H.264/AAC MP4 qilib yuboriladi:
   - aynan shu sifat mavjud bo'lsa — eng yuqori bitrate'li oqim olinadi;
   - pastroq sifat so'ralsa — undan yuqori eng yaqin oqim ffmpeg bilan kichraytiriladi
     (masalan 720p manbadan 480p);
   - manbada undan yuqori sifat bo'lmasa — «bunday sifat yo'q» deb mavjudlari aytiladi;
   - hajm 45 MB dan oshsa, bitrate cheklanadi; baribir sig'masa pastroq sifat taklif etiladi.
-- Qo'shiq aniqlanmasa ham kesish va video sifat tugmalari ko'rinadi. Tugmalar 1 soat
+- Qo'shiq aniqlanmasa ham kesish, versiya va video sifat tugmalari ko'rinadi. Tugmalar 1 soat
   amal qiladi (video fayllari vaqtinchalik papkada, keyin o'chiriladi).
+- Jarayon davomida «yozmoqda...» holati ko'rinadi, tayyor xabarlar va izohlar 18 yoshli qiz
+  ohangida yoziladi («Havolani ko'rib chiqyapman...», «Mana, qo'shiq tayyor!»).
 - **yt-dlp** npm'ga bog'liq emas: `YTDLP_PATH` berilmasa, bot ishga tushganda GitHub'dan
   mos binary'ni (`yt-dlp_linux` / `yt-dlp_macos` / `yt-dlp.exe`) fonda yuklab, keshga
   saqlaydi (`YTDLP_CACHE_DIR`, standart `os.tmpdir()/legend-bin`). `ffmpeg-static` ishlatiladi.
@@ -250,7 +266,7 @@ qoldiring. Juda uzun (1100+ belgi) javoblar matn ko'rinishida
   (restartdan keyin ham amal qiladi) va muddat tugagach `/start` orqali qayta uriniladi.
 - `OWNER_CHAT_ID` — asosiy hisob chat ID. Bot shaxsiy foydalanish uchun: barcha Telegram
   hisoblari to'g'ri parol bilan kiradi va bitta umumiy ma'lumot maydonidan foydalanadi
-  (vazifalar, yozuvlar, eslatmalar, seyf, AI suhbati tarixi). Eslatma qaysi hisobda qo'shilgan
+  (vazifalar, kundalik, eslatmalar, seyf, AI suhbati tarixi). Eslatma qaysi hisobda qo'shilgan
   bo'lsa, o'sha chatga yuboriladi.
 - Kirish 24 soat davom etadi va deploy/restartdan keyin ham saqlanib qoladi; parol
   almashtirilsa eski sessiyalar bekor bo'ladi.
@@ -396,7 +412,7 @@ kuzatuv o'chirilgan.
 - `/bugun` — bugungi darslar, `/ertaga` — ertangi darslar.
 - AI jadval ma'lumotini **faqat savol jadvalga aloqador bo'lsa** (bugun/ertaga/indin/hozir,
   hafta kuni, «dars», «jadval», «hafta» va h.k.) oladi. Umumiy savollarda jadval qo'shilmaydi.
-- AI promptiga Toshkent sanasi/vaqti qo'shiladi; shaxsiy eslatmalar/vazifalar/yozuvlar esa faqat `OPENAI_API_KEY` yoki `QWEN_API_KEY` sozlangan bo'lsa qo'shiladi.
+- AI promptiga Toshkent sanasi/vaqti qo'shiladi; shaxsiy eslatmalar/vazifalar/kundalik esa faqat `OPENAI_API_KEY` yoki `QWEN_API_KEY` sozlangan bo'lsa qo'shiladi.
 - `/start` (parol kiritilgandan keyin yoki sessiya faol bo'lsa) bugungi ob-havoni va bajarilmagan vazifalar bo'lsa ularning ro'yxatini ko'rsatadi.
 
 ## Ob-havo
@@ -410,7 +426,7 @@ kuzatuv o'chirilgan.
 | --- | --- |
 | `BOT_TOKEN` | Telegram bot tokeni (majburiy) |
 | `BOT_PASSWORD` | Botga kirish paroli (majburiy). Bot ichidagi yashirin sozlamalar orqali o'zgartirilsa, hash saqlanadi; env qiymati o'zgartirilsa tiklash uchun ishlatiladi |
-| `OWNER_CHAT_ID` | Asosiy hisob chat ID: barcha hisoblar uchun umumiy ma'lumot kaliti (vazifalar, yozuvlar, eslatmalar, seyf) |
+| `OWNER_CHAT_ID` | Asosiy hisob chat ID: barcha hisoblar uchun umumiy ma'lumot kaliti (vazifalar, kundalik, eslatmalar, seyf) |
 | `VAULT_KEY` | Parollar seyfini shifrlash kaliti (uzun tasodifiy matn; yo'qotilsa, parollar ochilmaydi) |
 | `OPENAI_API_KEY` | OpenAI (GPT) API kaliti (`sk-...`). Berilsa, AI birinchi navbatda GPT orqali ishlaydi. ChatGPT Plus akkaunti API kalit bermaydi — platform.openai.com dan olinadi |
 | `OPENAI_MODEL` | OpenAI modeli (standart: `gpt-4o-mini`) |
@@ -462,7 +478,7 @@ kuzatuv o'chirilgan.
 
 - Foydalanuvchi parol bilan kirganda avtomatik obunachi bo'ladi va bot uning chat ID'sini
   Render env'dagi `DIGEST_CHAT_IDS` ga o'zi yozib qo'yadi (qayta deploy/restartdan keyin ham saqlanadi).
-- Vazifalar, yozuvlar, eslatmalar, tug'ilgan kunlar, muddatlar, parollar seyfi, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
+- Vazifalar, kundalik, eslatmalar, tug'ilgan kunlar, muddatlar, parollar seyfi, obunachilar, yuborilgan xabarlar (`scheduledLast`) `GH_STATE_TOKEN`
   orqali GitHub'dagi xususiy repo'ga saqlanadi va bot ishga tushganda o'sha yerdan tiklanadi.
   Tokenlar berilmasa, ma'lumotlar faqat lokal `bot-data.json` faylida saqlanadi.
 
@@ -523,9 +539,9 @@ Render bepul web service 15 daqiqa harakatsizlikdan keyin uxlab qoladi. Bot kund
 - Tug'ilgan kunlar: `/tugilgan [Ism sana]`, `/tugilganlar`, `/tugilgan_ochir N`
 - Muddatlar: `/muddat [Nomi sana]` (ixtiyoriy `... N kun oldin`), `/muddatlar`, `/muddat_ochir N`
 - Valyuta: `/kurs`, `/kurs 100$`, `/kurs 500000 so'm`
-- Qo'shiq: audio fayl yuboring yoki ovozli xabarda «qo'shiqni top» deng (yoki ovozli xabarda «qo'shiqni top» deb izoh yozing)
+- Qo'shiq: audio fayl yuboring yoki ovozli xabarda «qo'shiqni top» deng; topilgach Bass/8D/Slowed/Nightcore versiyalarini tugma bilan tanlang
 - Ma'lumotlar: `/malumot Nomi: qiymat`, `/malumot`, `/malumot_ochir N`
-- Yozuvlar: `/note [matn]`, `/notes`, `/delnote N`
+- Kundalik: `/kundalik [matn]`, `/kundaliklar`, `/kundalik_ochir N` (eski `/note`, `/notes`, `/delnote` ham ishlaydi)
 - Eslatmalar: `/reminder [matn]`, `/reminders` (takrorlanuvchi eslatmalar uchun «har kuni / har hafta / har N kunda / har oyning N-sanasida»)
 - Xavfsizlik: `/xavfsizlik` (kunlik 09:00 hisoboti va darhol ogohlantirishlar)
 - Avtomatik media: `/avto`, `/avto o'chir N`, `/avto off N`, `/avto on N` («...avtomatik yubor» qoidasi)

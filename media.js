@@ -547,19 +547,83 @@ export async function extractMp3FromFile(inputPath, outPath, deps = {}) {
     outPath,
   ];
   const timeoutMs = deps.timeoutMs || 120000;
-  try {
-    await run(
-      ffmpegPath,
-      [...base, '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11', ...tail],
-      { timeoutMs },
-    );
-  } catch {
-    // loudnorm ba'zi qisqa/jim audiolarda ishlamasligi mumkin — oddiy usulda qayta urinamiz.
-    await run(ffmpegPath, [...base, ...tail], { timeoutMs });
+  const customFilter = typeof deps.filter === 'string' ? deps.filter.trim() : '';
+  const runWith = (af) =>
+    run(ffmpegPath, [...base, ...(af ? ['-af', af] : []), ...tail], { timeoutMs });
+  if (customFilter) {
+    await runWith(customFilter);
+  } else {
+    try {
+      await runWith('loudnorm=I=-16:TP=-1.5:LRA=11');
+    } catch {
+      // loudnorm ba'zi qisqa/jim audiolarda ishlamasligi mumkin — oddiy usulda qayta urinamiz.
+      await runWith('');
+    }
   }
   const st = await fs.promises.stat(outPath);
   if (!st.size) throw new Error('MP3 fayl bo‘sh');
   return outPath;
+}
+
+/** Qo'shiqning maxsus versiyalari (bass, 8D, slowed, nightcore) va ularning ffmpeg filtrlari. */
+export const SONG_VERSIONS = [
+  {
+    id: 'bass',
+    button: '🔊 Bass',
+    name: 'Bass kuchaytirilgan',
+    filter: 'bass=g=12:f=90:t=q:w=0.7,volume=1.1,alimiter=limit=0.95',
+    tempo: 1,
+    progress: "🔊 Bass versiyani tayyorlayapman... bir oz kutib tur ✨",
+    caption:
+      "🔊 <b>Bass versiya tayyor!</b>\nBassni biroz bo'rtdirib berdim 😌 eshitib ko'r, yoqmasa boshqasini ham qilib beraman!",
+  },
+  {
+    id: '8d',
+    button: '🎧 8D',
+    name: '8D audio',
+    filter: 'aformat=channel_layouts=stereo,apulsator=hz=0.125:amount=1:width=1,aecho=0.8:0.88:40:0.25',
+    tempo: 1,
+    progress: "🎧 8D qilib tayyorlayapman... quloqchinni tayyorlab qo'y 😍",
+    caption:
+      "🎧 <b>8D versiya tayyor!</b>\nQuloqchin taqib eshit — ovoz atrofingda aylanib yurgandek bo'ladi 😍",
+  },
+  {
+    id: 'slowed',
+    button: '🐢 Slowed',
+    name: 'Slowed + reverb',
+    filter: 'aresample=44100,asetrate=44100*0.85,aresample=44100,aecho=0.8:0.9:60|120:0.3|0.2',
+    tempo: 0.85,
+    progress: "🐢 Sekinroq versiyani tayyorlayapman... bir oz kutib tur 🌙",
+    caption:
+      "🐢 <b>Slowed + reverb tayyor!</b>\nSekinroq, xayoliy kayfiyatda... kechki payt choy bilan eshitishga zo'r 🌙",
+  },
+  {
+    id: 'nightcore',
+    button: '⚡ Nightcore',
+    name: 'Nightcore',
+    filter: 'aresample=44100,asetrate=44100*1.25,aresample=44100',
+    tempo: 1.25,
+    progress: "⚡ Nightcore qilyapman... tez bo'ladi, kuting 😄",
+    caption:
+      "⚡ <b>Nightcore tayyor!</b>\nTezroq va sho'xroq chiqdi, kayfiyatni darhol ko'taradi 😄",
+  },
+];
+
+export function getSongVersion(id) {
+  const key = String(id || '').trim().toLowerCase();
+  return SONG_VERSIONS.find((v) => v.id === key) || null;
+}
+
+/** Qo'shiqning tanlangan versiyasini (bass/8D/slowed/nightcore) MP3 qilib tayyorlaydi. */
+export async function extractVersionFromFile(inputPath, outPath, versionId, deps = {}) {
+  const version = getSongVersion(versionId);
+  if (!version) {
+    const err = new Error("Noma'lum versiya");
+    err.code = 'UNKNOWN_VERSION';
+    throw err;
+  }
+  await extractMp3FromFile(inputPath, outPath, { ...deps, filter: version.filter });
+  return { filePath: outPath, version };
 }
 
 function videoTranscodeArgs(inputPath, outPath, { targetHeight = 720, scaleFilter = '', maxBytes = null, durationSec = 0 } = {}) {
@@ -1005,7 +1069,7 @@ export function formatDurationUz(totalSec) {
  * tagida video sifatlari: 480p, 720p, 1080p, 1440p.
  */
 export function buildInstagramResultView({ token, info = {}, track = null, similar = [], songStatus = '' } = {}) {
-  const lines = ['🎬 <b>Instagram video</b>'];
+  const lines = ['🎬 <b>Instagram videosi</b>'];
   const uploader = clipText(info.uploader || '', 60);
   if (uploader) lines.push(`👤 ${escapeHtmlText(uploader)}`);
   const title = String(info.title || '').trim();
@@ -1016,32 +1080,34 @@ export function buildInstagramResultView({ token, info = {}, track = null, simil
 
   lines.push('');
   if (track?.title) {
-    lines.push('🎵 <b>Qo\'shiq aniqlandi:</b>');
+    lines.push('🎵 <b>Bu qo\'shiq ekan:</b>');
     lines.push(`🎧 <b>${escapeHtmlText(clipText(track.title, 90))}</b>`);
     lines.push(`🎤 ${escapeHtmlText(clipText(track.artist || "Noma'lum", 70))}`);
-    if (track.album) lines.push(`💿 ${escapeHtmlText(clipText(track.album, 70))}`);
-    if (track.year) lines.push(`📅 ${escapeHtmlText(clipText(track.year, 20))}`);
-    if (track.genre) lines.push(`🎼 ${escapeHtmlText(clipText(track.genre, 50))}`);
+    if (track.album) lines.push(`💿 Albom: ${escapeHtmlText(clipText(track.album, 70))}`);
+    if (track.year) lines.push(`📅 Yil: ${escapeHtmlText(clipText(track.year, 20))}`);
+    if (track.genre) lines.push(`🎼 Janr: ${escapeHtmlText(clipText(track.genre, 50))}`);
   } else if (songStatus === 'error') {
-    lines.push('⚠️ Qo\'shiqni aniqlashda xatolik bo\'ldi, lekin videodan musiqani kesib olishim mumkin.');
+    lines.push('😕 Qo\'shiqni aniqlashda xatolik chiqdi, lekin xijolat bo\'lma — videodan musiqani kesib ham beraman 🎶');
   } else {
     lines.push('😔 <b>Qo\'shiqni aniqlay olmadim.</b>');
-    lines.push('Videodan musiqani kesib olishim yoki videoni yuklab berishim mumkin.');
+    lines.push('Xohlasang, videodan musiqani kesib beraman yoki videoni o\'zini yuklab beraman 🎬');
   }
 
   if (track?.title && similar.length) {
     lines.push('');
-    lines.push('✨ <b>O\'xshash musiqa (o\'xshashlik foizi bilan):</b>');
+    lines.push('✨ <b>O\'xshash qo\'shiqlar (o\'xshashlik foizi bilan):</b>');
     similar.forEach((s, i) => {
       const t = escapeHtmlText(clipText(s.title, 60));
       const a = escapeHtmlText(clipText(s.artist || "Noma'lum", 45));
       lines.push(`${i + 1}. <b>${s.score}%</b> — ${t} — ${a}`);
     });
     lines.push('');
-    lines.push('👆 1–5 raqamli tugmadan namuna tanlang. Video kerak bo\'lsa, pastdagi sifat tugmasini bosing.');
+    lines.push(
+      '👆 1-5 raqamli tugma — 30 soniyalik namuna. Video kerak bo\'lsa, 480/720/1080/1440p dan tanla 🎬',
+    );
   } else if (track?.title) {
     lines.push('');
-    lines.push('😔 O\'xshash musiqa topilmadi. Pastdagi tugmalardan foydalanishingiz mumkin.');
+    lines.push('😔 O\'xshash qo\'shiq topilmadi, lekin pastdagi tugmalar bilan baribir o\'ynab ko\'rish mumkin 😊');
   }
 
   const keyboard = [];
@@ -1054,8 +1120,14 @@ export function buildInstagramResultView({ token, info = {}, track = null, simil
     );
   }
   keyboard.push([
-    { text: '✂️ Videodan qo\'shiqni kesib ber', callback_data: `mus:cut:${token}` },
+    { text: '✂️ Qo\'shiqni kesib ber', callback_data: `mus:cut:${token}` },
   ]);
+  keyboard.push(
+    SONG_VERSIONS.map((v) => ({
+      text: v.button,
+      callback_data: `mus:ver:${token}:${v.id}`,
+    })),
+  );
   keyboard.push(
     MEDIA_QUALITIES.map((h) => ({
       text: `📹 ${h}p`,
@@ -1070,22 +1142,22 @@ export function describeMediaError(err) {
   const raw = `${err?.code || ''} ${err?.message || ''} ${err?.stderr || ''}`.toLowerCase();
   if (raw.includes('quality_unavailable') || raw.includes('sifat mavjud emas')) {
     const h = err?.availableHeights?.length ? ` Mavjud: ${err.availableHeights.map((x) => `${x}p`).join(', ')}.` : '';
-    return `⚠️ Bu videoda bunday sifat yo'q.${h}`;
+    return `⚠️ Bu videoda bunday sifat yo'q, boshqasini tanlab ko'r 🙂.${h}`;
   }
   if (raw.includes('file_too_large') || raw.includes('telegram chegarasidan')) {
-    return '⚠️ Video hajmi Telegram chegarasidan (50 MB) oshib ketdi. Pastroq sifatni tanlab ko\'ring.';
+    return "😕 Fayl 50 MB (Telegram chegarasi)dan oshib ketdi... pastroq sifat yoki qisqaroq variantni tanlab ko'r.";
   }
   if (raw.includes('no_video') || raw.includes('video topilmadi')) {
-    return '🎬 Bu havolada video topilmadi. Instagram Reel yoki video post havolasini yuboring.';
+    return '🎬 Bu havolada video topilmadi... Instagram Reel yoki video post havolasini yuborib ko\'r 🙂';
   }
   if (/login|checkpoint|cookie|rate.?limit|too many requests|429|401|403/.test(raw)) {
-    return '🔒 Instagram hozir bu havolani berishni cheklab qo\'ydi. Birozdan so\'ng qayta urinib ko\'ring yoki boshqa public reel yuboring.';
+    return '🔒 Instagram hozir bu havolani berishni cheklab qo\'ydi (429). Bir oz kutib qayta urinib ko\'r yoki boshqa public reel yubor 🙂';
   }
   if (/private|unavailable|not available|does not exist|not found|404/.test(raw)) {
-    return '🙈 Bu post yopiq yoki o\'chirilgan. Public Instagram havolasini yuboring.';
+    return '🙈 Bu post yopiq yoki o\'chirilgan. Public Instagram havolasini yuborib ko\'r.';
   }
   if (/vaqt tugadi|timeout|etimedout/.test(raw)) {
-    return '⏱ Havolani yuklab olish juda uzoq davom etdi. Birozdan so\'ng qayta urinib ko\'ring.';
+    return '⏱ Yuklab olish juda uzoq cho\'zilib ketdi... bir oz kutib qayta urinib ko\'r.';
   }
   return '😕 Havolani o\'qib bo\'lmadi. Instagram havolasi to\'g\'ri va public ekanini tekshirib, qayta yuboring.';
 }

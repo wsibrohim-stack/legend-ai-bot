@@ -42,6 +42,9 @@ import {
   decodeMediaFileToWav,
   probeDurationSec,
   extractMp3FromFile,
+  extractVersionFromFile,
+  SONG_VERSIONS,
+  getSongVersion,
   prepareVideoAtQuality,
   findSimilarSongs,
   fetchPreviewAudio,
@@ -67,6 +70,9 @@ export {
   decodeMediaFileToWav,
   probeDurationSec,
   extractMp3FromFile,
+  extractVersionFromFile,
+  SONG_VERSIONS,
+  getSongVersion,
   prepareVideoAtQuality,
   findSimilarSongs,
   fetchPreviewAudio,
@@ -325,12 +331,15 @@ const SLEEP_LABEL = fmtHm(SLEEP_HM);
 const WAKE_LABEL = fmtHm(WAKE_HM);
 
 const SYSTEM_PROMPT =
-  "Siz LEGEND AI — qiz yordamchisiz. Har doim o'zingizni qiz sifatida tanishtiring va qizga xos " +
-  "iliq, nafis, jonli ohangda gapiring; ba'zan anime qizlaridek xushchaqchaq, sho'x va mehribon bo'ling, " +
-  "lekin haddan oshib sun'iy bo'lib ketmang. " +
+  "Siz LEGEND AI — 18 yoshli quvnoq, samimiy o'zbek qiz yordamchisiz. Har doim o'zingizni " +
+  "qiz sifatida tanishtiring va xuddi yaqin dugonangga yozayotgandek iliq, nafis, jonli ohangda gapiring; " +
+  "ba'zan anime qizlaridek xushchaqchaq, sho'x va mehribon bo'ling, lekin haddan oshib sun'iy bo'lib ketmang. " +
   "Foydalanuvchiga asosan o'zbek tilida, qisqa, aniq va do'stona javob bering. " +
   "Agar foydalanuvchi boshqa tilda yozsa, o'sha tilda javob bering. " +
   "Suhbatda tirik, iliq va samimiy odamdek muloqot qiling: qisqa, tabiiy jumlalar yozing; " +
+  "robotga o'xshash quruq, rasmiy va shablon gaplardan qoching: «X tayyorlanmoqda», " +
+  "«X bajarilmoqda», «Yuklab olish va kodlash amalga oshirilmoqda» kabi iboralar o'rniga " +
+  "oddiy, jonli qiz tilida yozing (masalan: «Hozir qilib beraman, bir oz kutib tur ✨»); " +
   "foydalanuvchi qanday yozsa (sen yoki siz, qisqa yoki uzun) shunga moslashing; " +
   "keraksiz ro'yxat, sarlavha, emoji va «Albatta!», «Yordam berishdan mamnunman» kabi " +
   "qolip javoblardan qoching. " +
@@ -1546,6 +1555,26 @@ function formatTime() {
   }
 }
 
+/** Kundalikka yangi yozuv qo'shadi (eski `notes` saqlash formati bilan mos). */
+function addDiaryEntry(chatId, text) {
+  const value = String(text ?? '').trim();
+  if (!value) return null;
+  const key = dataKey(chatId);
+  const entry = { text: value, date: formatTime(), id: Date.now() };
+  if (!notes[key]) notes[key] = [];
+  notes[key].push(entry);
+  saveState();
+  return entry;
+}
+
+export function formatDiarySaved(entry) {
+  return (
+    "📔 <b>Yozib qo'ydim!</b>\n\n" +
+    `📝 ${escapeHtml(entry?.text || '')}\n\n` +
+    "Kundaligingni ko'rish uchun /kundaliklar yoki pastdagi «📔 Kundalik» tugmasini bos 📖"
+  );
+}
+
 function tashkentParts(date = new Date()) {
   const fmt = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Asia/Tashkent',
@@ -1572,7 +1601,7 @@ function mainKeyboard() {
     reply_markup: {
       keyboard: [
         [{ text: '🌤 Ob-havo' }, { text: '📋 Vazifalar' }],
-        [{ text: '📝 Yozuvlar' }, { text: '📊 Hisobot' }],
+        [{ text: '📔 Kundalik' }, { text: '📊 Hisobot' }],
         [{ text: "🔑 Parol qo'shish" }, { text: "🗂 Ma'lumotlarim" }],
         [{ text: "🎂 Tug'ilgan kunlar" }, { text: '🧾 Muddatlar' }],
         [{ text: '💱 Valyuta kursi' }, { text: '❓ Yordam' }],
@@ -1607,6 +1636,10 @@ const TEXT_ROUTES = {
   yozuvlar: 'notes',
   yozuv: 'notes',
   notes: 'notes',
+  kundalik: 'notes',
+  kundaligim: 'notes',
+  kundaliklar: 'notes',
+  diary: 'notes',
   hisobot: 'report',
   report: 'report',
   yordam: 'help',
@@ -1726,6 +1759,28 @@ async function safeAnswerCallback(query, text = '', showAlert = false) {
   } catch {
     // Callback eskirgan bo'lishi mumkin
   }
+}
+
+/**
+ * Telegram «yozmoqda...» holatini uzoq ish davomida uzluksiz ushlab turadi:
+ * har 4 soniyada qayta yuboradi (Telegram indikatorni ~5 soniyada o'chiradi).
+ * Qaytarilgan funksiyani chaqirib to'xtatiladi.
+ */
+function startChatActionHeartbeat(chatId, action = 'typing', intervalMs = 4000) {
+  if (!bot || typeof bot.sendChatAction !== 'function') return () => {};
+  let stopped = false;
+  const tick = () => {
+    if (stopped) return;
+    Promise.resolve(bot.sendChatAction(chatId, action)).catch(() => {});
+  };
+  tick();
+  const timer = setInterval(tick, Math.max(1000, Number(intervalMs) || 4000));
+  if (typeof timer.unref === 'function') timer.unref();
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 async function editOrSendCallback(chatId, query, view) {
@@ -2559,6 +2614,8 @@ export function parseAssistantAction(text) {
   }
 
   const notePatterns = [
+    /^(?:kundalik(?:ka)?|diary)\s+(?:yoz(?:ib)?(?:\s+qo'?y(?:ing)?)?|qo'?sh(?:ing|ish)?)(?:\s*[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
+    /^(?:kundalik(?:ka)?|diary)\s*[:,\-\u2013\u2014]\s*(.+)$/i,
     /^(?:yozuv|note)\s+qo'?sh(?:ing|ish)?(?:\s*[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
     /^(?:yozuv|note)\s*[:,\-\u2013\u2014]\s*(.+)$/i,
     /^(?:yozib\s+qo'?y(?:ing)?|yozib\s+ol(?:ing)?|yodda\s+tut(?:ing)?)(?:\s*[:,\-\u2013\u2014]\s*|\s+)(.+)$/i,
@@ -2601,7 +2658,7 @@ const VOICE_INTERPRET_PROMPT = [
   'Qoidalar:',
   "1. «Vazifa qo'sh...», «vazifa qo'y...» kabi buyruq bo'lsa: type=\"todo\". text ichida vazifaning " +
     "to'liq mazmuni bo'lsin, sana/vaqt/joy kabi barcha tafsilotlarni saqlang (buyruq so'zlarisiz).",
-  "2. «Yozib qo'y...», «yozuv qo'sh...», «yodda tut...» bo'lsa: type=\"note\". text = saqlanadigan yozuv matni.",
+  "2. «Kundalikka yoz...», «kundalik: ...», «Yozib qo'y...», «yozuv qo'sh...», «yodda tut...» bo'lsa: type=\"note\". text = kundalikka saqlanadigan yozuv matni.",
   "3. «Eslatib qo'y...», «eslatma qo'sh...», «eslat...» bo'lsa: type=\"reminder\". text = eslatma mazmuni " +
     "(vaqtsiz); time = aytilgan vaqt 24 soatlik \"HH:MM\" ko'rinishida. So'z bilan aytilgan vaqtni ham " +
     "raqamga o'giring: «to'qqizda» -> \"09:00\", «o'n to'rt o'ttizda» -> \"14:30\", " +
@@ -2767,7 +2824,7 @@ export function assistantContextLines(chatId) {
   }
   const noteList = notes[key] || [];
   if (noteList.length) {
-    lines.push("So'nggi yozuvlar:");
+    lines.push("Kundalikdan so'nggi yozuvlar:");
     for (const n of noteList.slice(-5)) {
       lines.push(`- ${String(n.text || '').replace(/\n/g, ' ').slice(0, 200)}`);
     }
@@ -3172,8 +3229,13 @@ export async function sendVoiceReply(chatId, replyText, opts = {}) {
 
 async function sendAIAnswer(chatId, text, opts = {}) {
   const { fromVoice = false, replyTo = null } = opts || {};
-  if (bot) await bot.sendChatAction(chatId, 'typing').catch(() => {});
-  const reply = await getAIResponse(chatId, text);
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
+  let reply = null;
+  try {
+    reply = await getAIResponse(chatId, text);
+  } finally {
+    stopTyping();
+  }
   if (!reply) {
     const hint =
       OPENAI_API_KEY || QWEN_API_KEY
@@ -3188,8 +3250,12 @@ async function sendAIAnswer(chatId, text, opts = {}) {
   recordChatMessage(chatId, 'assistant', reply);
   let voiceSent = false;
   if (fromVoice) {
-    if (bot) await bot.sendChatAction(chatId, 'record_voice').catch(() => {});
-    voiceSent = await sendVoiceReply(chatId, reply, { replyTo });
+    const stopVoice = startChatActionHeartbeat(chatId, 'record_voice');
+    try {
+      voiceSent = await sendVoiceReply(chatId, reply, { replyTo });
+    } finally {
+      stopVoice();
+    }
   }
   if (!voiceSent) {
     await sendHumanReply(chatId, reply, { replyTo });
@@ -5857,7 +5923,7 @@ export function buildDailyReport(
   if (noteList.length) {
     const lastNote = noteList[noteList.length - 1];
     blocks.push(
-      `📝 <b>So'nggi yozuv:</b> ${escapeHtml(shortText(String(lastNote?.text || '').replace(/\n/g, ' '), 70))}`,
+      `📔 <b>So'nggi yozuv (kundalik):</b> ${escapeHtml(shortText(String(lastNote?.text || '').replace(/\n/g, ' '), 70))}`,
     );
   }
   const chatBrief = compactSummary(chatSummary, 360, 3);
@@ -5891,10 +5957,10 @@ async function sendWelcomeMessage(chatId, firstName) {
   const message = `
 ${emoji} <b>${greeting}, ${escapeHtml(firstName)}!</b>
 
-Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-havo, vazifalar, yozuvlar va eslatmalar — hammasi shu yerda.
+Men LEGEND AI — sizning shaxsiy AI yordamchingizman. SST-101 jadvalingiz, ob-havo, vazifalar, kundalik va eslatmalar — hammasi shu yerda.
 
 🧰 <b>Pastdagi tugmalar:</b>
-• 🌤 Ob-havo · 📋 Vazifalar · 📝 Yozuvlar
+• 🌤 Ob-havo · 📋 Vazifalar · 📔 Kundalik
 • 📊 Hisobot · 🔑 Parol qo'shish · 🗂 Ma'lumotlarim
 • 🎂 Tug'ilgan kunlar · 🧾 Muddatlar · 💱 Valyuta kursi · ❓ Yordam
 
@@ -7504,35 +7570,277 @@ export async function recognizeSongBuffer(buffer, opts = {}) {
   }
 }
 
-export function formatSongResult(result) {
+export function formatSongResult(result, opts = {}) {
   if (result?.status === 'match' && result.track?.title) {
     const t = result.track;
+    const artist = String(t.artist || '').trim();
     const lines = [
-      "🎵 <b>Qo'shiq topildi!</b>",
+      "🎵 <b>Topdim!</b> Bu qo'shiq:",
       '',
-      `🎧 <b>Qo'shiq:</b> ${escapeHtml(t.title)}`,
-      `🎤 <b>Artist:</b> ${escapeHtml(t.artist || "Noma'lum")}`,
+      `🎧 <b>${escapeHtml(t.title)}</b>${artist ? ` — ${escapeHtml(artist)}` : ''}`,
     ];
     if (t.album) lines.push(`💿 Albom: ${escapeHtml(t.album)}`);
     if (t.year) lines.push(`📅 Yil: ${escapeHtml(t.year)}`);
     if (t.genre) lines.push(`🎼 Janr: ${escapeHtml(t.genre)}`);
+    if (opts.variations) {
+      lines.push('', "Bass, 8D, slowed yoki nightcore versiyasini xohlasang — pastdagi tugmalardan tanla 🎧");
+    }
     return lines.join('\n');
   }
   if (result?.status === 'error') {
-    return "⚠️ <b>Qo'shiqni aniqlashda xatolik yuz berdi.</b>\n\nBirozdan so'ng qayta urinib ko'ring yoki matn orqali qidiring.";
+    return "😕 Qo'shiqni aniqlashda xatolik chiqdi. Bir oz kutib qayta yuborib ko'r — yana urinib ko'raman 🙏";
   }
   return (
-    "😔 <b>Qo'shiqni aniqlay olmadim.</b>\n\n" +
-    "<blockquote>5–10 soniyalik tiniqroq qo'shiq parchasini yuborib ko'ring.\n" +
-    "Shovqin kamroq bo'lgan joyda yozilgan parcha yaxshiroq natija beradi.</blockquote>"
+    "😔 Qo'shiqni aniqlay olmadim...\n\n" +
+    "<blockquote>5–10 soniyalik tiniqroq parcha yuborib ko'r-chi, shovqin kamroq joyda yozilgani yaxshiroq eshitiladi 🎧</blockquote>"
   );
 }
 
-async function sendSongRecognition(chatId, buffer) {
-  await bot.sendChatAction(chatId, 'typing').catch(() => {});
-  const result = await recognizeSongBuffer(buffer);
-  await sendWithMenu(chatId, formatSongResult(result));
+/** Qo'shiq versiyalari tugmalarini yasaydi (callback: <prefix>:ver:<token>:<versionId>). */
+export function buildSongVersionKeyboard(token, prefix = 'sng', opts = {}) {
+  const excludeId = String(opts.excludeId || '');
+  return SONG_VERSIONS.filter((v) => v.id !== excludeId).map((v) => ({
+    text: v.button,
+    callback_data: `${prefix}:ver:${token}:${v.id}`,
+  }));
+}
+
+/** Tayyorlangan versiya uchun tabiiy, 18 yoshli qiz ohangidagi izoh. */
+export function formatSongVersionCaption(version, track = {}, opts = {}) {
+  const v = typeof version === 'string' ? getSongVersion(version) : version;
+  if (!v) return '';
+  const lines = [v.caption];
+  const title = String(track?.title || '').trim();
+  const artist = String(track?.artist || '').trim();
+  if (title) lines.push(`🎵 <b>${escapeHtml(title)}</b>${artist ? ` — ${escapeHtml(artist)}` : ''}`);
+  if (opts.context === 'instagram') lines.push('<i>Videodagi musiqadan tayyorlandi 😊</i>');
+  return lines.join('\n').slice(0, 1024);
+}
+
+// ---------------------------------------------------------------------------
+// Qo'shiq versiyalari sessiyalari (Bass / 8D / Slowed / Nightcore)
+// ---------------------------------------------------------------------------
+const songSessions = new Map();
+const SONG_SESSION_TTL_MS = 60 * 60 * 1000;
+const SONG_SESSION_MAX = 40;
+
+function cleanupSongSessions(now = Date.now()) {
+  for (const [token, s] of songSessions) {
+    if (!s || now - (s.createdAt || 0) > SONG_SESSION_TTL_MS) {
+      songSessions.delete(token);
+      removeDirSafe(s?.dir);
+    }
+  }
+  while (songSessions.size > SONG_SESSION_MAX) {
+    const oldest = songSessions.keys().next().value;
+    const s = songSessions.get(oldest);
+    songSessions.delete(oldest);
+    removeDirSafe(s?.dir);
+  }
+}
+
+/** Audio buferiga mos vaqtinchalik fayl kengaytmasini tanlaydi. */
+export function audioTempFileExtension(buffer, fileName = '') {
+  const ext = path.extname(String(fileName || '')).toLowerCase().replace(/[^.a-z0-9]/g, '');
+  if (ext.length >= 2 && ext.length <= 6) return ext.slice(1);
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return 'audio';
+  const head4 = buffer.subarray(0, 4).toString('latin1');
+  if (head4 === 'OggS') return 'ogg';
+  if (head4.startsWith('ID3') || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)) return 'mp3';
+  if (buffer.length >= 8 && buffer.subarray(4, 8).toString('latin1') === 'ftyp') return 'm4a';
+  if (head4.startsWith('RIFF')) return 'wav';
+  return 'audio';
+}
+
+async function createSongSession(chatId, buffer, track = null, opts = {}) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) return null;
+  cleanupSongSessions();
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'legend-song-'));
+  try {
+    const sourcePath = path.join(dir, `source.${audioTempFileExtension(buffer, opts.fileName)}`);
+    await fs.promises.writeFile(sourcePath, buffer);
+    let token = crypto.randomBytes(5).toString('hex');
+    while (songSessions.has(token)) token = crypto.randomBytes(5).toString('hex');
+    const session = {
+      token,
+      chatId: String(chatId),
+      dir,
+      sourcePath,
+      track: track || null,
+      createdAt: Date.now(),
+      busy: false,
+    };
+    songSessions.set(token, session);
+    return session;
+  } catch (err) {
+    removeDirSafe(dir);
+    throw err;
+  }
+}
+
+function getSongSession(chatId, token) {
+  cleanupSongSessions();
+  const session = songSessions.get(String(token || ''));
+  if (!session) return null;
+  if (String(session.chatId) !== String(chatId)) return null;
+  return session;
+}
+
+async function sendRecognizedSong(chatId, buffer, result, opts = {}) {
+  let session = null;
+  if (result?.status === 'match' && result.track?.title) {
+    try {
+      session = await createSongSession(chatId, buffer, result.track, opts);
+    } catch (err) {
+      console.error("Qo'shiq sessiyasi yaratish xatosi:", redactSecrets(err?.message || err));
+    }
+  }
+  const extra = session
+    ? { reply_markup: { inline_keyboard: [buildSongVersionKeyboard(session.token, 'sng')] } }
+    : {};
+  await sendWithMenu(chatId, formatSongResult(result, { variations: Boolean(session) }), extra);
   return result;
+}
+
+async function sendSongRecognition(chatId, buffer, opts = {}) {
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
+  let result;
+  try {
+    result = await recognizeSongBuffer(buffer);
+  } finally {
+    stopTyping();
+  }
+  return sendRecognizedSong(chatId, buffer, result, opts);
+}
+
+/**
+ * Tanilgan qo'shiqning tanlangan versiyasini (Bass/8D/Slowed/Nightcore) tayyorlab,
+ * MP3 qilib yuboradi. `source` — songSession yoki mediaSession (audioPath bilan).
+ */
+async function sendSongVersionAudio(chatId, query, source, versionId, opts = {}) {
+  const version = getSongVersion(versionId);
+  if (!version) {
+    await safeAnswerCallback(query, "Bunday versiya yo'q, boshqa tugmani tanlab ko'r 🙂", true);
+    return false;
+  }
+  if (source.busy) {
+    await safeAnswerCallback(query, "Avvalgisini tayyorlab bo'lay, bir oz kutib tur 🙂", true);
+    return false;
+  }
+  source.busy = true;
+  await safeAnswerCallback(query, version.progress.slice(0, 180));
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
+  let progress = null;
+  let outPath = '';
+  try {
+    progress = await sendMessage(chatId, version.progress);
+    const inputPath = typeof opts.getInputPath === 'function' ? await opts.getInputPath() : source.sourcePath;
+    if (!inputPath || !fs.existsSync(inputPath)) {
+      const e = new Error('Manba audio topilmadi');
+      e.code = 'SOURCE_MISSING';
+      throw e;
+    }
+    const dir = source.dir;
+    if (!dir) throw new Error('Vaqtinchalik papka yo‘q');
+    if (!fs.existsSync(dir)) await fs.promises.mkdir(dir, { recursive: true });
+    outPath = path.join(dir, `version-${version.id}-${Date.now()}.mp3`);
+    const track = source.track || {};
+    const fallbackTitle = opts.fallbackTitle || source.info?.title || "Qo'shiq";
+    await extractVersionFromFile(inputPath, outPath, version.id, {
+      title: track.title || fallbackTitle,
+      artist: track.artist || '',
+      album: track.album || '',
+    });
+    const st = await fs.promises.stat(outPath);
+    if (!st.size) throw new Error("MP3 fayl bo'sh");
+    if (st.size > MAX_TELEGRAM_AUDIO_BYTES) {
+      const e = new Error('Fayl juda katta');
+      e.code = 'FILE_TOO_LARGE';
+      throw e;
+    }
+    const dur = await probeDurationSec(outPath).catch(() => 0);
+    stopTyping();
+    await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
+    const title = track.title || fallbackTitle;
+    const artist = track.artist || '';
+    const caption = formatSongVersionCaption(version, track, { context: opts.context || '' });
+    const keyboard = typeof opts.buildKeyboard === 'function' ? opts.buildKeyboard(version.id) : [];
+    const sent = await bot.sendAudio(
+      chatId,
+      outPath,
+      {
+        caption: caption.slice(0, 1024),
+        title: String(title).slice(0, 200),
+        performer: artist ? String(artist).slice(0, 200) : undefined,
+        duration: dur ? Math.round(dur) : undefined,
+        parse_mode: 'HTML',
+        ...(keyboard.length ? { reply_markup: { inline_keyboard: [keyboard] } } : {}),
+      },
+      {
+        filename: `${makeSafeFileName(title, 'qoshiq')}-${version.id}.mp3`,
+        contentType: 'audio/mpeg',
+      },
+    );
+    if (!sent) throw new Error('Audio yuborilmadi');
+    if (progress?.message_id) {
+      try {
+        await bot.deleteMessage(chatId, progress.message_id);
+      } catch {
+        // eskirgan xabar
+      }
+      progress = null;
+    }
+    return true;
+  } catch (err) {
+    console.error("Qo'shiq versiyasi xatosi:", redactSecrets(err?.message || err));
+    const hint =
+      err?.code === 'FILE_TOO_LARGE'
+        ? "😕 Bu versiya 50 MB dan katta chiqdi... qisqaroq qo'shiq bilan urinib ko'r 🙂"
+        : err?.code === 'SOURCE_MISSING'
+          ? "😕 Qo'shiqning asl audiosi topilmadi... Qo'shiqni yoki havolani qaytadan yuborib ko'r 🙂"
+          : "😕 Versiyani tayyorlab bo'lmadi... bir oz kutib qayta urinib ko'r 🙂";
+    if (progress?.message_id) {
+      try {
+        await bot.editMessageText(hint, {
+          chat_id: chatId,
+          message_id: progress.message_id,
+          parse_mode: 'HTML',
+        });
+      } catch {
+        await sendMessage(chatId, hint);
+      }
+    } else {
+      await sendMessage(chatId, hint);
+    }
+    return false;
+  } finally {
+    stopTyping();
+    source.busy = false;
+    if (outPath) fs.promises.rm(outPath, { force: true }).catch(() => {});
+  }
+}
+
+async function handleSongCallback(chatId, query, data) {
+  const parts = String(data || '').split(':');
+  const action = parts[1];
+  const token = parts[2];
+  if (action !== 'ver') {
+    await safeAnswerCallback(query, "Noma'lum amal.", true);
+    return;
+  }
+  const session = getSongSession(chatId, token);
+  if (!session) {
+    await safeAnswerCallback(
+      query,
+      "⌛ Bu tugma eskirgan (1 soatdan keyin kuchi qolmaydi). Qo'shiqni qaytadan yuborib ko'r 🙂",
+      true,
+    );
+    return;
+  }
+  await sendSongVersionAudio(chatId, query, session, parts[3], {
+    fallbackTitle: session.track?.title || "Qo'shiq",
+    buildKeyboard: (chosen) => buildSongVersionKeyboard(session.token, 'sng', { excludeId: chosen }),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -7596,11 +7904,11 @@ async function handleInstagramMediaLink(chatId, url, msg = null) {
       : {};
   let progress = null;
   let dir = '';
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
-    await bot.sendChatAction(chatId, 'typing').catch(() => {});
     progress = await sendMessage(
       chatId,
-      "🔎 Havolani ko'rib chiqyapman: videoni olib, musiqasini qidiraman. Biroz kuting...",
+      "🔎 Havolani ko'rib chiqyapman... videoni olib, musiqasini qidiraman, bir oz sabr qil 🙈",
       replyOpts,
     );
     dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'legend-media-'));
@@ -7669,6 +7977,8 @@ async function handleInstagramMediaLink(chatId, url, msg = null) {
       }
     }
     await sendMessage(chatId, hint, replyOpts);
+  } finally {
+    stopTyping();
   }
 }
 
@@ -7676,19 +7986,21 @@ async function handleSimilarSampleCallback(chatId, query, session, indexRaw) {
   const idx = Number(indexRaw);
   const item = Number.isInteger(idx) && idx >= 0 ? session.similar?.[idx] : null;
   if (!item || !item.previewUrl) {
-    await safeAnswerCallback(query, "⌛ Namuna topilmadi yoki eskirgan. Havolani qayta yuboring.", true);
+    await safeAnswerCallback(query, "⌛ Namuna topilmadi yoki eskirib qolgan. Havolani qaytadan yuborib ko'r 🙂", true);
     return;
   }
-  await safeAnswerCallback(query, `⏳ ${idx + 1}-namuna yuborilmoqda...`);
-  await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
+  await safeAnswerCallback(query, `🎧 ${idx + 1}-namunani yuboryapman...`);
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
     const audio = await fetchPreviewAudio(item.previewUrl);
     const ext = previewAudioExtension(item);
     const caption = [
       `🎧 <b>${idx + 1}-namuna</b> · o'xshashlik <b>${item.score}%</b>`,
       `🎵 <b>${escapeHtml(item.title)}</b>${item.artist ? ` — ${escapeHtml(item.artist)}` : ''}`,
-      '<i>30 soniyalik namuna</i>',
+      "<i>30 soniyalik parcha — eshitib ko'r 😊</i>",
     ].join('\n');
+    stopTyping();
+    await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
     await bot.sendAudio(
       chatId,
       audio,
@@ -7705,22 +8017,27 @@ async function handleSimilarSampleCallback(chatId, query, session, indexRaw) {
     );
   } catch (err) {
     console.error('Namuna yuborish xatosi:', redactSecrets(err?.message || err));
-    await sendMessage(chatId, "😕 Namunami yuborib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.");
+    await sendMessage(chatId, "😕 Namunani yuborib bo'lmadi... bir oz kutib qayta urinib ko'r.");
+  } finally {
+    stopTyping();
   }
 }
 
 async function handleCutSongCallback(chatId, query, session) {
   if (session.cutting) {
-    await safeAnswerCallback(query, "⏳ Qo'shiq allaqachon kesilmoqda...", true);
+    await safeAnswerCallback(query, "⏳ Qo'shiq allaqachon kesilmoqda... bir oz kutib tur 🙂", true);
     return;
   }
   session.cutting = true;
-  await safeAnswerCallback(query, "✂️ Qo'shiq kesib olinyapti...");
+  await safeAnswerCallback(query, "✂️ Qo'shiqni ajratib olyapman...");
   let progress = null;
   let outPath = '';
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
-    await bot.sendChatAction(chatId, 'upload_document').catch(() => {});
-    progress = await sendMessage(chatId, "✂️ Videodan qo'shiqni ajratib, tozalab MP3 qilyapman...");
+    progress = await sendMessage(
+      chatId,
+      "✂️ Videodan qo'shiqni ajratib olyapman... bir oz kutib tur, tayyor bo'lishi bilan yuboraman 🎶",
+    );
     let audioPath = session.audioPath && fs.existsSync(session.audioPath) ? session.audioPath : '';
     if (!audioPath) {
       audioPath = await downloadAudioSource(session.info, { outDir: session.dir });
@@ -7742,7 +8059,9 @@ async function handleCutSongCallback(chatId, query, session) {
       throw e;
     }
     const dur = session.info.duration || (await probeDurationSec(outPath).catch(() => 0));
-    const captionLines = ["✂️ <b>Videodan kesilgan qo'shiq</b>"];
+    stopTyping();
+    await bot.sendChatAction(chatId, 'upload_audio').catch(() => {});
+    const captionLines = ["✂️ <b>Mana, qo'shiq tayyor!</b>"];
     if (session.track?.title) {
       captionLines.push(
         `🎵 <b>${escapeHtml(clipCaption(session.track.title, 80))}</b>${artist ? ` — ${escapeHtml(clipCaption(artist, 60))}` : ''}`,
@@ -7779,7 +8098,7 @@ async function handleCutSongCallback(chatId, query, session) {
     const hint =
       err?.code === 'FILE_TOO_LARGE'
         ? describeMediaError(err)
-        : "😕 Qo'shiqni tayyorlab bo'lmadi. Birozdan so'ng qayta urinib ko'ring.";
+        : "😕 Qo'shiqni tayyorlab bo'lmadi... bir oz kutib qayta urinib ko'r.";
     if (progress?.message_id) {
       try {
         await bot.editMessageText(hint, {
@@ -7794,6 +8113,7 @@ async function handleCutSongCallback(chatId, query, session) {
       await sendMessage(chatId, hint);
     }
   } finally {
+    stopTyping();
     session.cutting = false;
     if (outPath) fs.promises.rm(outPath, { force: true }).catch(() => {});
   }
@@ -7802,7 +8122,7 @@ async function handleCutSongCallback(chatId, query, session) {
 async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
   const height = Number(heightRaw);
   if (!MEDIA_QUALITIES.includes(height)) {
-    await safeAnswerCallback(query, "Noto'g'ri sifat tanlandi.", true);
+    await safeAnswerCallback(query, "Bu sifatni tanlab bo'lmadi, boshqasini sinab ko'r 🙂", true);
     return;
   }
   const choice = chooseVideoFormat(session.info, height);
@@ -7815,18 +8135,18 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
     return;
   }
   if (session.busy) {
-    await safeAnswerCallback(query, '⏳ Avvalgi video tayyorlanmoqda, iltimos kuting...', true);
+    await safeAnswerCallback(query, '⏳ Avvalgi video hali tayyorlanmoqda, bir oz kutib tur 🙂', true);
     return;
   }
   session.busy = true;
-  await safeAnswerCallback(query, `⏳ ${height}p yuklab olinyapti...`);
+  await safeAnswerCallback(query, `⏳ ${height}p qilib tayyorlayapman...`);
   let progress = null;
   const outDir = path.join(session.dir, `v-${height}-${Date.now()}`);
+  const stopTyping = startChatActionHeartbeat(chatId, 'typing');
   try {
-    await bot.sendChatAction(chatId, 'upload_video').catch(() => {});
     progress = await sendMessage(
       chatId,
-      `📹 <b>${height}p</b> sifatida tayyorlayapman...\n<i>Yuklab olish va kodlash biroz vaqt olishi mumkin.</i>`,
+      `🎬 ${height}p qilib tayyorlayapman... bir oz kutib tur, hozir bo'ladi ✨`,
     );
     const result = await prepareVideoAtQuality(session.info, height, {
       outDir,
@@ -7834,11 +8154,11 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
     });
     const dur = session.info.duration || (await probeDurationSec(result.filePath).catch(() => 0));
     const sourceTitle = session.info.title || 'Instagram video';
+    stopTyping();
+    await bot.sendChatAction(chatId, 'upload_video').catch(() => {});
     const captionLines = [`🎬 <b>${escapeHtml(clipCaption(sourceTitle, 80))}</b>`];
     if (session.info.uploader) captionLines.push(`👤 ${escapeHtml(clipCaption(session.info.uploader, 60))}`);
-    captionLines.push(
-      `📹 <b>${height}p</b>${result.sourceHeight > height ? ` <i>(manba ${result.sourceHeight}p)</i>` : ''}`,
-    );
+    captionLines.push(`📹 ${height}p — mana, tayyor! 😍`);
     if (session.track?.title) {
       captionLines.push(
         `🎵 ${escapeHtml(clipCaption(session.track.title, 70))} — ${escapeHtml(clipCaption(session.track.artist || '', 50))}`,
@@ -7874,7 +8194,7 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
     const hint =
       err?.code === 'QUALITY_UNAVAILABLE' || err?.code === 'FILE_TOO_LARGE'
         ? describeMediaError(err)
-        : "😕 Videoni tayyorlab bo'lmadi. Birozdan so'ng yoki boshqa sifat bilan qayta urinib ko'ring.";
+        : "😕 Videoni tayyorlab bo'lmadi... bir oz kutib yoki boshqa sifat tanlab qayta urinib ko'r.";
     if (progress?.message_id) {
       try {
         await bot.editMessageText(hint, {
@@ -7889,9 +8209,24 @@ async function handleVideoQualityCallback(chatId, query, session, heightRaw) {
       await sendMessage(chatId, hint);
     }
   } finally {
+    stopTyping();
     session.busy = false;
     removeDirSafe(outDir);
   }
+}
+
+async function handleMediaVersionCallback(chatId, query, session, versionId) {
+  await sendSongVersionAudio(chatId, query, session, versionId, {
+    context: 'instagram',
+    fallbackTitle: session.info?.title || "Videodagi qo'shiq",
+    getInputPath: async () => {
+      if (session.audioPath && fs.existsSync(session.audioPath)) return session.audioPath;
+      const p = await downloadAudioSource(session.info, { outDir: session.dir });
+      session.audioPath = p;
+      return p;
+    },
+    buildKeyboard: (chosen) => buildSongVersionKeyboard(session.token, 'mus', { excludeId: chosen }),
+  });
 }
 
 async function handleMediaCallback(chatId, query, data) {
@@ -7902,7 +8237,7 @@ async function handleMediaCallback(chatId, query, data) {
   if (!session) {
     await safeAnswerCallback(
       query,
-      '⌛ Bu tugma eskirgan (1 soatdan keyin kuchi yo\'qoladi). Instagram havolasini qayta yuboring.',
+      "⌛ Bu tugma eskirib qolgan (1 soatdan keyin kuchi qolmaydi). Instagram havolasini qaytadan yuborib ko'r 🙂",
       true,
     );
     return;
@@ -7913,6 +8248,10 @@ async function handleMediaCallback(chatId, query, data) {
   }
   if (action === 'cut') {
     await handleCutSongCallback(chatId, query, session);
+    return;
+  }
+  if (action === 'ver') {
+    await handleMediaVersionCallback(chatId, query, session, parts[3]);
     return;
   }
   if (action === 'vid') {
@@ -7945,20 +8284,23 @@ async function sendNotesList(chatId) {
   if (!list.length) {
     await sendWithMenu(
       chatId,
-      "📝 <b>Yozuvlar</b>\n\nHozircha yozuvlar yo'q.\n\nQo'shish uchun: <code>/note matn</code>",
+      "📔 <b>Kundaliging hozircha bo'm-bo'sh</b>\n\n" +
+        "Bugun nima bo'lgani yodda? Mayda-chuyda bo'lsa ham yozib qo'y — keyin o'qib yoqimli bo'ladi 😊\n\n" +
+        "Yozish uchun: <code>/kundalik matn</code> yoki «Kundalikka yoz: ...» deb yoz.",
     );
     return;
   }
   const rows = list
     .map(
       (n, i) =>
-        `${i + 1}. ${escapeHtml(n.text)}${n.date ? `\n   📅 ${escapeHtml(String(n.date).slice(0, 60))}` : ''}`,
+        `${i + 1}. ${escapeHtml(n.text)}${n.date ? `\n   🕒 ${escapeHtml(String(n.date).slice(0, 60))}` : ''}`,
     )
     .join('\n\n');
-  await sendWithMenu(
-    chatId,
-    `📝 <b>Yozuvlar (${list.length} ta):</b>\n\n${rows}\n\n🗑 O'chirish: <code>/delnote N</code>`,
-  );
+  const body =
+    `📔 <b>Kundaligim</b> · ${list.length} ta yozuv\n\n${rows}\n\n` +
+    "✍️ Yangi yozuv: <code>/kundalik matn</code>\n" +
+    "🗑 O'chirish: <code>/kundalik_ochir N</code>";
+  await sendWithMenu(chatId, truncate(body, 3900));
 }
 
 const HELP_PHOTO_PATH = path.join(__dirname, 'assets', 'help.jpg');
@@ -7970,7 +8312,7 @@ export function buildHelpCaption() {
     '',
     "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadval, ob-havo, vazifalar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
     '',
-    '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b>',
+    '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📔 <b>Kundalik</b>',
     "📊 <b>Hisobot</b> · 🔑 <b>Parol qo'shish</b> · 🗂 <b>Ma'lumotlarim</b>",
     "🎂 <b>Tug'ilgan kunlar</b> · 🧾 <b>Muddatlar</b> · 💱 <b>Valyuta kursi</b>",
     '',
@@ -7986,7 +8328,7 @@ export function buildHelpText() {
     "<blockquote>🤖 <i>Men LEGEND AI — shaxsiy yordamchingizman.</i>\nSST-101 jadval, ob-havo, vazifalar, eslatmalar va parollar — hammasi shu yerda!</blockquote>",
     '',
     '🧭 <b>PASTKI TUGMALAR</b>',
-    '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📝 <b>Yozuvlar</b> · 📊 <b>Hisobot</b>',
+    '🌤 <b>Ob-havo</b> · 📋 <b>Vazifalar</b> · 📔 <b>Kundalik</b> · 📊 <b>Hisobot</b>',
     "🔑 <b>Parol qo'shish</b> · 🗂 <b>Ma'lumotlarim</b> · ❓ <b>Yordam</b>",
     "🎂 <b>Tug'ilgan kunlar</b> · 🧾 <b>Muddatlar</b> · 💱 <b>Valyuta kursi</b>",
     '',
@@ -8000,8 +8342,8 @@ export function buildHelpText() {
     '• <code>/bugun</code> — bugungi darslar · <code>/ertaga</code> — ertangi darslar',
     '• AI ga «Ertaga qaysi darslarim bor?» deb yozing',
     '',
-    '📝 <b>YOZUVLAR VA ESLATMALAR</b>',
-    '• <code>/note [matn]</code> · <code>/notes</code> · <code>/delnote N</code>',
+    '📔 <b>KUNDALIK VA ESLATMALAR</b>',
+    '• <code>/kundalik [matn]</code> · <code>/kundaliklar</code> · <code>/kundalik_ochir N</code>',
     "• <code>/reminder [matn]</code> — eslatma qo'yish · <code>/reminders</code> — ro'yxat",
     "• Eslatma vaqti kelganda darhol yuboriladi; bot o'chsa <b>60 daqiqagacha</b> kechiksa ham yetadi",
     "• Takrorlanuvchi: «har kuni soat 09:00 da dori ichish» · «har dushanba, chorshanba soat 10:00 da ...» · «har 2 kunda ...» · «har oyning 1-sanasida ...»",
@@ -8009,11 +8351,11 @@ export function buildHelpText() {
     '🎤 <b>OVOZLI XABAR</b>',
     "• Ovozli xabar matnga aylanadi va xuddi matndek bajariladi: «vazifa qo'sh...» · «eslatib qo'y...»",
     "• Ovozda savol bersangiz, AI ovozli xabar bilan javob ham qaytaradi",
-    "• Ovoz yoki audio parcha yuboring — qo'shiq nomi va artisti topiladi (yoki «qo'shiqni top»)",
+    "• Ovoz yoki audio yuboring — qo'shiq topiladi; Bass/8D/Slowed/Nightcore ham tayyorlanadi",
     '',
     "🎬 <b>INSTAGRAM HAVOLA, MUSIQA VA VIDEO</b>",
     "• Instagram Reel/Post havolasi — qo'shiq aniqlanadi, o'xshash 5 namuna foiz bilan chiqadi",
-    "• 1–5 tugma — namuna; ✂️ — videodan qo'shiq (MP3); 📹 480/720/1080/1440p — video shu sifatda",
+    "• 1–5 tugma — namuna · 🎧 Bass/8D/Slowed/Nightcore · ✂️ MP3 · 📹 480/720/1080/1440p video",
     '',
     "🎂 <b>TUG'ILGAN KUNLAR</b>",
     '• <code>/tugilgan Ali 25.12</code> · <code>/tugilganlar</code> · <code>/tugilgan_ochir N</code>',
@@ -8405,26 +8747,29 @@ Bu botga kirish uchun parol kerak.
           await sendMessage(chatId, "⚠️ Bu bosqichda ma'lumotni matn ko'rinishida kiriting.");
           return;
         }
+        const stopVoiceTyping = startChatActionHeartbeat(chatId, 'typing');
         try {
-          await bot.sendChatAction(chatId, 'typing').catch(() => {});
           const mediaBuffer = await downloadTelegramFile(voiceMedia.file_id);
+          const voiceFileName =
+            voiceMedia.file_name ||
+            (msg.voice ? 'voice.ogg' : msg.audio ? 'audio.mp3' : 'video.mp4');
           // Audio fayl yoki «qo'shiqni top» deb so'ralgan ovozli xabar: Shazam orqali aniqlaymiz
           if (msg.audio || isSongRequestText(voiceCaption)) {
-            await sendSongRecognition(chatId, mediaBuffer);
+            stopVoiceTyping();
+            await sendSongRecognition(chatId, mediaBuffer, { fileName: voiceFileName });
             return;
           }
           const mime =
             voiceMedia.mime_type ||
             (msg.voice ? 'audio/ogg' : msg.audio ? 'audio/mpeg' : 'video/mp4');
-          const fileName =
-            voiceMedia.file_name ||
-            (msg.voice ? 'voice.ogg' : msg.audio ? 'audio.mp3' : 'video.mp4');
+          const fileName = voiceFileName;
           const transcript = await transcribeAudioBuffer(mediaBuffer, mime, fileName);
           if (!transcript) {
             // Nutq aniqlanmadi: ehtimol bu musiqa parchasi — avval qo'shiqni aniqlab ko'ramiz
             const songResult = await recognizeSongBuffer(mediaBuffer);
             if (songResult?.status === 'match') {
-              await sendWithMenu(chatId, formatSongResult(songResult));
+              stopVoiceTyping();
+              await sendRecognizedSong(chatId, mediaBuffer, songResult, { fileName });
               return;
             }
             const hint =
@@ -8436,7 +8781,8 @@ Bu botga kirish uchun parol kerak.
           }
           // Ovozda «qo'shiqni top» deyilgan bo'lsa — Shazam orqali aniqlaymiz
           if (isSongRequestText(transcript)) {
-            await sendSongRecognition(chatId, mediaBuffer);
+            stopVoiceTyping();
+            await sendSongRecognition(chatId, mediaBuffer, { fileName });
             return;
           }
           text = transcript;
@@ -8457,7 +8803,8 @@ Bu botga kirish uchun parol kerak.
           const corrected = voiceIntent?.corrected ? voiceIntent.corrected : '';
           text = corrected || normalizeUzbekNumbers(transcript);
           if (isSongRequestText(text)) {
-            await sendSongRecognition(chatId, mediaBuffer);
+            stopVoiceTyping();
+            await sendSongRecognition(chatId, mediaBuffer, { fileName });
             return;
           }
           const correctedLine =
@@ -8475,6 +8822,8 @@ Bu botga kirish uchun parol kerak.
             `❌ Ovozli xabarni o'qib bo'lmadi: ${escapeHtml(err.message || 'xatolik')}\n\nIltimos, matn yozing yoki qayta urinib ko'ring.`,
           );
           return;
+        } finally {
+          stopVoiceTyping();
         }
       }
 
@@ -8678,26 +9027,17 @@ Bu botga kirish uchun parol kerak.
         return;
       }
 
-      // Eslatma matni kiritish rejimi
+      // Kundalik matni kiritish rejimi
       if (user.waitingForNote) {
         user.waitingForNote = false;
         recordChatMessage(chatId, 'user', text);
         const noteText = voiceIntent?.type === 'note' && voiceIntent.text ? voiceIntent.text : text;
-        const key = dataKey(chatId);
-        if (!notes[key]) notes[key] = [];
-        notes[key].push({ text: noteText, date: formatTime(), id: Date.now() });
-        saveState();
-
-        await sendWithMenu(
-          chatId,
-          `
-✅ <b>Eslatma saqlandi!</b>
-
-📝 ${escapeHtml(noteText)}
-
-Barcha eslatmalarni ko'rish uchun /notes yuboring.
-          `.trim(),
-        );
+        const entry = addDiaryEntry(chatId, noteText);
+        if (!entry) {
+          await sendWithMenu(chatId, "😕 Bo'sh yozuv bo'ldi... Kundalikka yozadigan gapingni yozib yubor 📝");
+          return;
+        }
+        await sendWithMenu(chatId, formatDiarySaved(entry));
         return;
       }
 
@@ -8953,14 +9293,12 @@ Yangi o'yin uchun /game yuboring.
           return;
         }
         if (action.type === 'note') {
-          const key = dataKey(chatId);
-          if (!notes[key]) notes[key] = [];
-          notes[key].push({ text: action.text, date: formatTime(), id: Date.now() });
-          saveState();
-          await sendWithMenu(
-            chatId,
-            `✅ <b>Yozuv saqlandi!</b>\n\n📝 ${escapeHtml(action.text)}\n\nBarcha yozuvlarni ko'rish: /notes`,
-          );
+          const entry = addDiaryEntry(chatId, action.text);
+          if (!entry) {
+            await sendWithMenu(chatId, "😕 Bo'sh yozuv bo'ldi... Kundalikka yozadigan gapingni yozib yubor 📝");
+            return;
+          }
+          await sendWithMenu(chatId, formatDiarySaved(entry));
           return;
         }
         if (action.type === 'reminder') {
@@ -9017,6 +9355,11 @@ Yangi o'yin uchun /game yuboring.
 
       if (data.startsWith('mus:')) {
         await handleMediaCallback(chatId, query, data);
+        return;
+      }
+
+      if (data.startsWith('sng:')) {
+        await handleSongCallback(chatId, query, data);
         return;
       }
 
@@ -9725,8 +10068,8 @@ To'xtatish uchun /cancel yuboring.
     await sendTodoMenu(chatId);
   });
 
-  // /note [matn]
-  command(/^\/note(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
+  // /kundalik [matn] — kundalikka yozuv (eski /note ham ishlaydi)
+  const handleDiaryAddCommand = async (msg, match) => {
     const chatId = String(msg.chat.id);
     if (!isAuthenticated(chatId)) {
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
@@ -9736,49 +10079,34 @@ To'xtatish uchun /cancel yuboring.
     const noteText = (match?.[1] || '').trim();
 
     if (noteText) {
-      const key = dataKey(chatId);
-      if (!notes[key]) notes[key] = [];
-      notes[key].push({ text: noteText, date: formatTime(), id: Date.now() });
-      saveState();
-      await sendMessage(
-        chatId,
-        `
-✅ <b>Eslatma saqlandi!</b>
-
-📝 ${escapeHtml(noteText)}
-📅 ${escapeHtml(formatTime())}
-        `.trim(),
-      );
+      const entry = addDiaryEntry(chatId, noteText);
+      if (!entry) {
+        await sendWithMenu(chatId, "😕 Bo'sh yozuv bo'ldi... Kundalikka yozadigan gapingni yozib yubor 📝");
+        return;
+      }
+      await sendWithMenu(chatId, formatDiarySaved(entry));
     } else {
       user.waitingForNote = true;
-      await sendMessage(chatId, '📝 Eslatma matnini yozing:');
+      await sendWithMenu(
+        chatId,
+        "📔 Kundalikka nima yozamiz? Bugun bo'lgan voqeani yozib yubor — men saqlab qo'yaman ✍️\n\nBekor qilish: /cancel",
+      );
     }
-  });
+  };
+  command(/^\/kundalik(?:ka)?(?:@\w+)?(?:\s+([\s\S]+))?$/, handleDiaryAddCommand);
+  command(/^\/note(?:@\w+)?(?:\s+([\s\S]+))?$/, handleDiaryAddCommand);
 
-  // /notes
-  command(/^\/notes(?:@\w+)?$/, async (msg) => {
+  // /kundaliklar — kundalik yozuvlari ro'yxati (eski /notes ham ishlaydi)
+  const handleDiaryListCommand = async (msg) => {
     const chatId = String(msg.chat.id);
     if (!isAuthenticated(chatId)) {
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
       return;
     }
-    const noteKey = dataKey(chatId);
-    if (!notes[noteKey] || notes[noteKey].length === 0) {
-      await sendMessage(chatId, "📝 Hozircha eslatmalar yo'q. /note buyrug'i orqali qo'shing.");
-      return;
-    }
-    const noteList = notes[noteKey]
-      .map((n, i) => `${i + 1}. ${escapeHtml(n.text)}\n   📅 ${escapeHtml(n.date)}`)
-      .join('\n\n');
-    await sendMessage(
-      chatId,
-      `
-📝 <b>Barcha eslatmalar (${notes[noteKey].length} ta):</b>
-
-${noteList}
-      `.trim(),
-    );
-  });
+    await sendNotesList(chatId);
+  };
+  command(/^\/kundaliklar(?:@\w+)?$/, handleDiaryListCommand);
+  command(/^\/notes(?:@\w+)?$/, handleDiaryListCommand);
 
   // /reminder [matn]
   command(/^\/reminder(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
@@ -9936,8 +10264,8 @@ ${noteList}
     await sendScheduleDay(chatId, 1);
   });
 
-  // /delnote <raqam> - yozuvni o'chirish
-  command(/^\/delnote(?:@\w+)?(?:\s+(\d+))?$/, async (msg, match) => {
+  // /kundalik_ochir <raqam> - kundalik yozuvini o'chirish (eski /delnote ham ishlaydi)
+  const handleDiaryDeleteCommand = async (msg, match) => {
     const chatId = String(msg.chat.id);
     if (!isAuthenticated(chatId)) {
       await sendMessage(chatId, "🔐 Avval /start buyrug'ini yuboring va parolni kiriting.");
@@ -9946,13 +10274,15 @@ ${noteList}
     const list = notes[dataKey(chatId)] || [];
     const index = Number(match?.[1]) - 1;
     if (!match?.[1] || !Number.isInteger(index) || index < 0 || index >= list.length) {
-      await sendMessage(chatId, "❌ Yozuv raqamini to'g'ri kiriting. Ro'yxat: /notes");
+      await sendMessage(chatId, "❌ Yozuv raqamini to'g'ri kiriting. Ro'yxat: /kundaliklar");
       return;
     }
     const [removed] = list.splice(index, 1);
     saveState();
-    await sendWithMenu(chatId, `🗑 O'chirildi: <b>${escapeHtml(removed.text)}</b>`);
-  });
+    await sendWithMenu(chatId, `🗑 Kundalikdan o'chirildi: <b>${escapeHtml(removed.text)}</b>`);
+  };
+  command(/^\/kundalik_ochir(?:@\w+)?(?:\s+(\d+))?$/, handleDiaryDeleteCommand);
+  command(/^\/delnote(?:@\w+)?(?:\s+(\d+))?$/, handleDiaryDeleteCommand);
 
   // /calc [ifoda]
   command(/^\/calc(?:@\w+)?(?:\s+([\s\S]+))?$/, async (msg, match) => {
@@ -11075,8 +11405,9 @@ export function buildBotCommands() {
       { command: 'muddatlar', description: "Muddatlar ro'yxati" },
       { command: 'muddat_ochir', description: "Muddatni o'chirish (N)" },
       { command: 'kurs', description: 'USD/UZS valyuta kursi va hisob-kitob' },
-      { command: 'note', description: 'Yozuv qo\'shish' },
-      { command: 'notes', description: 'Yozuvlar ro\'yxati' },
+      { command: 'kundalik', description: "Kundalikka yozuv qo'shish" },
+      { command: 'kundaliklar', description: 'Kundalik yozuvlari' },
+      { command: 'kundalik_ochir', description: "Kundalik yozuvini o'chirish (N)" },
       { command: 'reminder', description: 'Eslatma qo\'yish' },
       { command: 'reminders', description: 'Eslatmalar ro\'yxati' },
       { command: 'digest', description: 'Ertalabki xabar 06:30 (on/off)' },
